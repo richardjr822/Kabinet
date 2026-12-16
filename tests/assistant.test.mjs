@@ -423,22 +423,16 @@ test("search is read-only, scoped to the requested area, and supplies only match
 test("a stale checked calendar or revision aborts the whole write batch", async (t) => {
   const { db, request, id, adapter, read } = await fixture(t);
   const before = await read();
-  const clientDb = {
-    prepare: db.prepare.bind(db),
-    async batch(statements) {
-      if (statements.length > 2)
-        await db
-          .prepare(
-            "INSERT INTO calendar_entries(id,kind,title,starts_at,duration,recurrence) VALUES (?,'event','Racing edit',?,30,'none')",
-          )
-          .bind(randomUUID(), moved)
-          .run();
-      return db.batch(statements);
-    },
-  };
-  assert.ok((await events(api.respond(clientDb, adapter, request))).at(-1).error);
+  // Change occupancy after the availability read, just as the command starts writing.
+  await db.prepare(`CREATE TRIGGER racing_event BEFORE INSERT ON assistant_commands
+    BEGIN
+      INSERT INTO calendar_entries(id,kind,title,starts_at,duration,recurrence)
+      VALUES ('${randomUUID()}','event','Racing edit','${moved}',30,'none');
+    END`).run();
+  assert.ok((await events(api.respond(db, adapter, request))).at(-1).error);
   assert.deepEqual(await read(), before);
-  await db.prepare("DELETE FROM calendar_entries WHERE kind='event'").run();
+  assert.equal(await db.prepare("SELECT count(*) n FROM assistant_turns").first("n"), 0);
+  await db.prepare("DROP TRIGGER racing_event").run();
   const editDuring = async (...args) => {
     await db.prepare("UPDATE calendar_entries SET revision=revision+1 WHERE id=?").bind(id).run();
     return adapter(...args);
