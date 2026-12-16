@@ -1,0 +1,235 @@
+.focus-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.focus-layout[hidden] { display: none; }
+
+.focus-layout .focus-sidebar {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.focus-layout .focus-card {
+  min-width: 0;
+  padding: clamp(1rem, 3vw, 1.5rem);
+  border: 1px solid var(--rim);
+  border-radius: 1rem;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.focus-layout h2 {
+  margin: 0;
+  font-size: 1.15rem;
+  letter-spacing: -0.025em;
+}
+
+.focus-layout .focus-timer {
+  display: grid;
+  justify-items: center;
+  gap: 1.15rem;
+  padding: clamp(1rem, 4vw, 1.8rem);
+  background: radial-gradient(ellipse at 50% 45%, var(--field), transparent 65%), var(--soft);
+}
+
+.focus-layout .focus-timer-header {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.focus-layout .focus-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--accent);
+  font-size: 0.82rem;
+  font-weight: 650;
+}
+
+.focus-layout .focus-status::before {
+  color: var(--red);
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.focus-layout .focus-modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.2rem;
+  width: min(100%, 22rem);
+  padding: 0.25rem;
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  background: var(--soft);
+}
+
+.focus-layout button {
+  min-height: 2.75rem;
+  padding: 0.4rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: var(--field);
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .focus-layout button:enabled:hover { background: var(--soft); }
+}
+.focus-layout button:disabled { cursor: default; }
+.focus-layout .focus-actions button:disabled { opacity: 0.65; cursor: progress; }
+
+.focus-layout .focus-modes button {
+  padding-inline: 0.2rem;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.focus-layout .focus-modes button[aria-pressed="true"] {
+  border-color: var(--line);
+  background: var(--field);
+  color: var(--accent);
+  box-shadow: 0 0.125rem 0.275rem #00000017;
+}
+
+.focus-layout .focus-dial {
+  display: grid;
+  width: min(100%, 17rem);
+  aspect-ratio: 1;
+  margin-block: 0.25rem;
+  padding: 0.38rem;
+  border-radius: 50%;
+  background: conic-gradient(var(--red) var(--focus-progress), var(--soft) 0);
+  box-shadow: 0 0 0 1px var(--line), 0 .6rem 2rem #3018160a;
+}
+
+.focus-layout .focus-dial-face {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  justify-items: center;
+  container-type: inline-size;
+  min-width: 0;
+  padding: 0.5rem;
+  border: 0.3rem solid var(--field);
+  border-radius: 50%;
+  background: var(--field);
+}
+
+.focus-dial-face::before {
+  content: "";
+  position: absolute;
+  inset: .4rem;
+  border-radius: 50%;
+  background: repeating-conic-gradient(var(--control-line) 0 .45deg, transparent .45deg 6deg);
+  mask: radial-gradient(closest-side, transparent calc(100% - .44rem), black calc(100% - .4rem));
+}
+.focus-layout .focus-time {
+  max-width: 100%;
+  color: var(--ink);
+  font-size: clamp(1.5rem, 25cqi, 4rem);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+  overflow-wrap: anywhere;
+}
+
+.focus-layout .focus-time[data-long="true"] { font-size: clamp(1rem, 18cqi, 3.25rem); }
+
+.focus-layout .focus-dial-caption {
+  margin-top: 0.45rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-align: center;
+}
+
+.focus-layout .focus-field {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.focus-layout .focus-field select {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--field);
+  color: var(--ink);
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
+.focus-layout .focus-task-field { width: min(100%, 22rem); }
+.focus-layout .focus-task-name { margin: 0; overflow-wrap: anywhere; text-align: center; }
+
+.focus-layout .focus-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+.focus-layout .focus-actions button { min-width: min(100%, 7.5rem); }
+.focus-layout button.focus-primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+@media (hover: hover) and (pointer: fine) {
+  .focus-layout button.focus-primary:enabled:hover { background: var(--accent-hover); }
+}
+.focus-layout .focus-error { margin: 0; color: var(--danger); font-size: 0.875rem; }
+
+.focus-layout .focus-sound { display: grid; gap: 0.85rem; }
+.focus-layout .focus-volume-label { display: flex; justify-content: space-between; gap: 0.5rem; }
+.focus-layout input[type="range"] { width: 100%; min-height: 2.75rem; margin: 0; accent-color: var(--red); }
+.focus-layout input[type="range"]:disabled { opacity: 0.6; }
+
+.focus-layout .focus-empty { margin: 0.65rem 0 0; color: var(--muted); font-size: 0.875rem; }
+.focus-layout .focus-history ul { margin: 0.65rem 0 0; padding: 0; list-style: none; }
+
+.focus-layout .focus-history li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0.3rem 0.65rem;
+  padding-block: 0.65rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.focus-layout .focus-history li:last-child { padding-bottom: 0; }
+.focus-layout .focus-history-meta { display: flex; flex-wrap: wrap; gap: 0.1rem 0.5rem; color: var(--muted); font-size: 0.78rem; }
+.focus-layout .focus-duration { color: var(--accent); font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 48rem) {
+  .focus-layout { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 24rem) {
+  .focus-layout .focus-history li { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .focus-layout .focus-card { border-color: var(--muted); background: var(--field); }
+}

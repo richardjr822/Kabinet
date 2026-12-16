@@ -1,0 +1,42 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "personal-workspace-organizer",
+	"main": "./workers/app.ts",
+	"compatibility_date": "2026-12-04",
+	"compatibility_flags": [
+		"nodejs_compat"
+	],
+	"workers_dev": true,
+	"preview_urls": false,
+	// The existing Worker has dashboard-managed Access and owner variables.
+	"keep_vars": true,
+	"triggers": {
+		"crons": ["* * * * *"]
+	},
+	"queues": {
+		"producers": [
+			{
+				"binding": "REMINDER_QUEUE",
+				"queue": "personal-workspace-reminders",
+				"remote": false
+			}
+		],
+		"consumers": [
+			{
+				"queue": "personal-workspace-reminders",
+				"max_batch_size": 5,
+				"max_batch_timeout": 1,
+				"max_retries": 3,
+				"retry_delay": 15
+			}
+		]
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "personal-workspace",
+			"database_id": "466de3d7-cdb3-4ccf-9fae-f9e3dd9c3226",
+			"remote": false
+		}
+	]
+}

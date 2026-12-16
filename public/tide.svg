@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 420" preserveAspectRatio="none" fill="none" stroke="black" stroke-width="1.4">
+  <defs>
+    <g id="current">
+      <path d="M-20 168C205 54 349 345 658 225S1063 -64 1460 85"/>
+      <path d="M-20 176C202 60 354 346 658 231S1066 -46 1460 87"/>
+      <path d="M-20 184C199 66 359 347 658 237S1069 -28 1460 89"/>
+      <path d="M-20 192C196 72 364 348 658 243S1072 -10 1460 91"/>
+      <path d="M-20 200C193 78 369 349 658 249S1075 8 1460 93"/>
+      <path d="M-20 208C190 84 374 350 658 255S1078 26 1460 95"/>
+      <path d="M-20 216C187 90 379 351 658 261S1081 44 1460 97"/>
+      <path d="M-20 224C184 96 384 352 658 267S1084 62 1460 99"/>
+    </g>
+  </defs>
+  <use href="#current"/>
+  <use href="#current" transform="translate(0 72) scale(1 .93)"/>
+  <use href="#current" transform="translate(1440 80) scale(-1 1.15)" opacity=".65"/>
+  <use href="#current" transform="translate(1440 164) scale(-1 1.05)" opacity=".65"/>
+  <use href="#current" transform="translate(0 205) scale(1 .78)"/>
+  <use href="#current" transform="translate(0 274) scale(1 .69)"/>
+</svg>

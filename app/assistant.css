@@ -1,0 +1,127 @@
+.assistant { font-size: .94rem; overflow-wrap: anywhere; }
+.assistant fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+.ai-line { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; justify-content: space-between; min-width: 0; }
+.ai-primary {
+  display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.75rem;
+  padding: .4rem .9rem; border-radius: .85rem; font-weight: 600; color: var(--muted);
+}
+.ai-primary { background: var(--accent); color: var(--on-accent); }
+@media (hover: hover) and (pointer: fine) {
+  .ai-primary:not(:disabled):hover { background: var(--accent-hover); }
+}
+.ai-panel {
+  padding: clamp(1rem,2vw,1.5rem); box-shadow: var(--shadow); border-radius: 1rem; border: 1px solid var(--rim);
+  background: var(--surface); min-width: 0; backdrop-filter: blur(14px);
+}
+.ai-panel h2 { font-size: 1.13rem; letter-spacing: -.025em; margin: 0 0 .9rem; }
+.ai-panel small { display: block; white-space: pre-line; font-size: .82rem; color: var(--muted); }
+.ai-panel :where(input:not([type=checkbox],[type=radio]),textarea,select) {
+  width: 100%; min-width: 0; min-height: 2.75rem; padding: .55rem .65rem;
+  background: var(--field); border: 1px solid var(--control-line); border-radius: .75rem; font-size: 1rem;
+}
+.ai-panel label select { display: block; margin-top: .35rem; }
+.ai-panel textarea { resize: vertical; display: block; margin-block: .65rem; }
+.ai-settings { max-width: 40rem; }
+.assistant [role=alert] { scroll-margin-block: 5rem; }
+.assistant [role=alert] { color: var(--danger); }
+.assistant [role=alert] { background: var(--danger-soft); border-radius: .8rem; padding: .4rem .8rem; margin-bottom: 1rem; }
+.pip-launcher {
+  position: fixed; z-index: 4;
+  bottom: max(1.35rem, env(safe-area-inset-bottom));
+  right: max(1.6rem, env(safe-area-inset-right));
+  width: 4rem; height: 4rem; border-radius: 50%; padding: 0;
+  filter: drop-shadow(0 2px 0 #fff9) drop-shadow(0 4px 6px #2418052b);
+}
+.pip-launcher img { display: block; width: 100%; height: 100%; }
+.pip-launcher img, .pip-window img { image-rendering: pixelated; }
+[data-appearance="dark"] .pip-launcher { filter: drop-shadow(0 0 2px #fff9) drop-shadow(0 4px 6px #0006); }
+.workspace .shell #content { padding-bottom: 6.5rem; }
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  .pip-launcher img { transition: transform var(--reveal) var(--ease-out); }
+  .pip-launcher:hover img { transform: translateY(-4px) rotate(-6deg); }
+}
+.pip-window {
+  --edge-x: 1.5rem; --edge-y: 1.5rem;
+  position: fixed; margin: 0; inset: auto var(--edge-x) var(--edge-y) auto;
+  width: 25rem; height: 36rem; max-height: calc(100dvh - 2 * var(--edge-y));
+  border: 1px solid var(--rim); border-radius: 1.5rem; padding: 0;
+  background: var(--field); color: var(--ink); box-shadow: 0 12px 60px #1c0a0029, 0 3px 10px #1c0a000d;
+  overflow: hidden; overscroll-behavior: contain; transform-origin: bottom right;
+}
+.pip-window::backdrop { background: #14100d17; }
+.pip-body { height: 100%; display: flex; flex-direction: column; }
+.pip-body > header {
+  display: flex; align-items: center; padding: .8rem .85rem .65rem 1.1rem;
+  border-bottom: 1px solid var(--line); background: linear-gradient(110deg, var(--red-soft), var(--field) 75%);
+}
+.pip-body > header h2 { font-size: 1.22rem; line-height: 1.15; letter-spacing: -.035em; margin: 0 auto 0 .6rem; }
+.pip-body .assistant {
+  flex: 1; display: flex; flex-direction: column; overflow: auto;
+  padding: .75rem .85rem .7rem; overscroll-behavior: contain;
+}
+.pip-body fieldset { flex: 1; display: flex; flex-direction: column; min-height: min-content; }
+.pip-body .ai-panel { border: 0; padding: 0; background: none; box-shadow: none; backdrop-filter: none; }
+.ai-chat { display: flex; flex-direction: column; flex: 1; gap: .6rem; }
+.ai-log, .ai-schedule {
+  flex: 1 0 0; min-height: 9rem; padding: .2rem; overflow: auto; overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.ai-schedule { padding: .5rem; }
+.ai-schedule:focus-visible { outline-offset: -2px; border-radius: .75rem; }
+.ai-schedule h2 { margin-bottom: .25rem; }
+.ai-schedule p { margin: 0; font-size: .87rem; color: var(--muted); }
+.ai-schedule ul { list-style: none; padding: 0; margin: 1rem 0; }
+.ai-schedule li { display: grid; gap: .15rem; border-top: 1px solid var(--line); padding: .6rem 0; }
+.ai-schedule time { font-size: .82rem; color: var(--red); }
+.ai-log article, .ai-reply { white-space: pre-wrap; }
+.ai-log article p, .ai-reply {
+  width: fit-content; max-width: 91%; background: var(--soft); margin: .4rem 0 0;
+  padding: .65rem .9rem; border-radius: 1rem 1rem 1rem .25rem;
+}
+.ai-log article p { margin: .7rem 0 1rem auto; border-radius: 1rem 1rem .25rem 1rem; color: var(--on-accent); background: var(--accent); }
+.ai-start { min-height: 100%; display: grid; justify-items: center; align-content: center; text-align: center; padding: .6rem 0; }
+.ai-start h2 { font-size: 1.5rem; letter-spacing: -.045em; margin: .5rem 0 .25rem; }
+.ai-start p { max-width: 33ch; font-size: .9rem; margin: 0 auto .85rem; color: var(--muted); }
+.ai-start .quiet-button { text-decoration: none; }
+.ai-chat form { min-width: 0; }
+.ai-composer {
+  display: flex; gap: .3rem; align-items: end; margin: .55rem 0 .45rem;
+  border-radius: 1.15rem; border: 1px solid var(--control-line); padding: .35rem;
+}
+.ai-composer:has(textarea:focus) { border-color: var(--red); box-shadow: 0 0 0 1px var(--red); }
+#pip .ai-composer textarea:focus-visible { outline: none; box-shadow: none; }
+@media (forced-colors: active) {
+  .ai-composer:has(textarea:focus) { outline: 2px solid Highlight; }
+}
+.ai-composer textarea { padding: .62rem .6rem; margin: 0; outline: none; border: none; max-height: 20dvh; resize: none; field-sizing: content; }
+.ai-composer .ai-primary { min-width: 2.75rem; border-radius: .9rem; padding: .45rem .6rem; font-size: .85rem; }
+.ai-composer .ai-primary:disabled { background: var(--soft); color: var(--muted); opacity: 1; }
+@media (max-width: 62rem) {
+  .pip-launcher {
+    width: 3.35rem; height: 3.35rem;
+    bottom: calc(4.8rem + env(safe-area-inset-bottom, 0px)); right: max(.95rem, env(safe-area-inset-right));
+  }
+  .workspace .shell #content { padding-bottom: calc(9rem + env(safe-area-inset-bottom, 0px)); }
+}
+@media (max-width: 30rem), (max-height: 35rem) {
+  .workspace dialog.pip-window[open]:not(.more-sheet,.jump-dialog) {
+    --edge-x: max(.35rem, env(safe-area-inset-left), env(safe-area-inset-right));
+    --edge-y: max(.35rem, env(safe-area-inset-top), env(safe-area-inset-bottom));
+    border-radius: 1.1rem;
+  }
+  .pip-body > header { padding: .55rem .45rem .55rem .8rem; }
+  .pip-body .assistant { padding: .45rem .7rem .7rem; }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .ai-panel { backdrop-filter: none; }
+}
+
+.pip-history { position: relative; }
+.pip-history select { position: absolute; inset: 0; opacity: 0; width: 100%; font-size: 1rem; }
+.pip-history:focus-within { outline: 2px solid var(--red); }
+.ai-disclosure { text-align: center; text-wrap: pretty; }
+.workspace dialog.pip-window.instant[open], .workspace dialog.pip-window.instant[open]::backdrop { transition: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .pip-launcher { transition: transform var(--feedback) var(--ease-out); }
+  .pip-launcher:active { transform: scale(.97); }
+}
