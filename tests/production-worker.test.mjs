@@ -257,6 +257,9 @@ test("Pip previews a shared weekly time in chat and commits four overnight event
   assert.ok(week.done, week.error);
   assert.deepEqual(week.done.match(/Team [AB] practice/g), schedule.map(item => item.title));
   assert.equal((await ask("check the calendar", week.chat)).done, week.done);
+  const next = await ask("How about next week?", week.chat);
+  assert.match(next.done, /Nothing scheduled/);
+  assert.equal((await ask("check the calendar", week.chat)).done, next.done);
   assert.equal(await count(), 4);
   assert.equal(calls, 0);
 });
@@ -282,7 +285,8 @@ test("Pip routes a plain chat message to the board, then updates only the named 
       ] } });
     },
   });
-  await db.prepare("INSERT INTO tasks(id,title) VALUES (?,'Proofread'),(?,'Other')").bind(task, randomUUID()).run();
+  await db.prepare("INSERT INTO tasks(id,title) VALUES (?,'Proofread'),(?,'Proofread · appendix')")
+    .bind(task, randomUUID()).run();
   const send = assistantClient(mf, token);
   const response = await send({ op: "send", requestId: randomUUID(), mode: "auto", view: "calendar",
     providerRevision: 0, prompt: "Mark task Proofread done on my board" });

@@ -1,8 +1,9 @@
 import type { Area, Preview } from "../app/assistant";
-import { loadCalendar, undoStatements } from "../app/calendar.server";
+import { undoStatements } from "../app/calendar.server";
 import { isId } from "../app/form.server";
-import { assertFree, discardQueuedSession, RequestError } from "./assistant-move";
+import { RequestError } from "./assistant-error";
 import { deleteStatement, fields, guard, key, validArea, type Row } from "./assistant-records";
+import { discardQueuedSession, guardSessionPlacements } from "./assistant-session";
 
 type Change = {
   id: string;
@@ -108,11 +109,9 @@ export async function history(db: D1Database, page: number) {
   return { history: groups, more: commands.length > 5 };
 }
 
-function restore(db: D1Database, change: Change) {
+function restore(db: D1Database, change: Change, before: Row | null, after: Row | null) {
   const { resource: area, record_id: id } = change;
   validArea(area);
-  const before = parse(change.before_json),
-    after = parse(change.after_json);
   const statements: D1PreparedStatement[] = [];
   const names = fields(area);
   const pk = key(area);
@@ -190,25 +189,24 @@ export async function undo(db: D1Database, command: string, ids: string[]) {
       .all<Change>()
   ).results;
   if (rows.length !== ids.length) throw new RequestError("This history changed. Refresh before undoing.");
-  const statements: D1PreparedStatement[] = [];
-  for (const row of rows) {
-    if (row.resource !== "calendar_entries") continue;
-    const before = parse(row.before_json);
-    const after = parse(row.after_json);
-    if (before?.kind !== "session" || (after && !after.deleted_at &&
-        before.starts_at === after.starts_at && Number(before.duration) <= Number(after.duration))) continue;
-    const version = await db.prepare("SELECT version FROM calendar_clock").first<number>("version");
-    if (version === null) throw new RequestError("Calendar availability could not be checked. Try again.");
-    const { entries } = await loadCalendar(db);
-    assertFree(entries, row.record_id, String(before.starts_at), Number(before.duration));
-    statements.push(guard(db, "(SELECT version FROM calendar_clock)=?", version));
-  }
-  statements.push(...rows.flatMap((row) => [
+  const changes = rows.map((row) => ({ row, before: parse(row.before_json), after: parse(row.after_json) }));
+  const statements = await guardSessionPlacements(db, changes.flatMap(({ row, before, after }) => {
+    if (row.resource !== "calendar_entries" || before?.kind !== "session") return [];
+    return [{
+      id: row.record_id,
+      starts_at: String(before.starts_at),
+      duration: Number(before.duration),
+      current: after && !after.deleted_at
+        ? { starts_at: String(after.starts_at), duration: Number(after.duration) }
+        : undefined,
+    }];
+  }));
+  statements.push(...changes.flatMap(({ row, before, after }) => [
     db
       .prepare("UPDATE assistant_changes SET undone_at=? WHERE id=? AND undone_at IS NULL")
       .bind(Date.now(), row.id),
     guard(db, "changes()=1"),
-    ...restore(db, row),
+    ...restore(db, row, before, after),
   ]));
   await db.batch(statements);
 }

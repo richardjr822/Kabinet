@@ -2,11 +2,10 @@ import { allowed, areas, type Area, type Mode, type Target } from "../app/assist
 import type { View } from "../app/Navigation";
 import { loadFinanceSummary } from "../app/finances.server";
 import { loadReminders } from "../app/reminders.server";
-import { RequestError } from "./assistant-move";
+import { RequestError } from "./assistant-error";
 import type { Adapter, Input, Tool } from "./assistant-provider";
-import { search, validArea } from "./assistant-records";
-import { agendaReply } from "./assistant-schedule";
-import { findContext } from "./assistant-search";
+import { search, selectWriteTarget, validArea } from "./assistant-records";
+import { calendarLookup } from "./assistant-schedule";
 
 const views: Record<View, Area[]> = {
   dashboard: ["workspace_preferences"], tasks: ["tasks"], board: ["tasks"],
@@ -102,45 +101,15 @@ function lookups(value: unknown, scope: Area[], prompt: string): Lookup[] {
   });
 }
 
-async function writeTarget(db: D1Database, { area, query }: Lookup, mode: Mode, prompt: string) {
-  const singleton = area === "workspace_preferences" || area === "journal_settings";
-  const timer = area === "focus_sessions" && mode === "edit";
-  if (timer) {
-    const active = await db.prepare("SELECT id,revision FROM focus_sessions WHERE ended_at IS NULL")
-      .first<{ id: string; revision: number }>();
-    if (!active) throw new RequestError("There is no active focus timer.");
-    return { area, ...active, label: "Active timer" };
-  }
-  if (!singleton && !query) throw new RequestError("Which record do you mean? Include its name or date.");
-  const matches = await search(db, area, singleton ? "" : query, 0, mode === "move");
-  // A body match, an internal ID or an arbitrary first search hit cannot identify a write target.
-  const term = query.toLowerCase();
-  const named = matches.filter(row => row.label.toLowerCase().includes(term));
-  const exact = named.filter(row => row.label.toLowerCase() === term || row.label.toLowerCase().startsWith(term + " · "));
-  let candidates = named;
-  if (singleton) candidates = matches;
-  else if (exact.length || query.length < 2 || mode === "delete") candidates = exact;
-  if (mode === "delete" && ["calendar_entries", "finance_transactions", "finance_subscriptions"].includes(area)) {
-    const date = prompt.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0];
-    if (date) candidates = candidates.filter(row => row.label.includes(date));
-  }
-  if (!candidates.length) throw new RequestError("I couldn’t find that record. Include its exact name or date.");
-  if (matches.length === 25 || candidates.length !== 1)
-    throw new RequestError("Several records match. Include a more specific name or date.");
-  return candidates[0];
-}
-
 async function readWorkspace(db: D1Database, requests: Lookup[], prompt: string, now: string): Promise<Route> {
   const targets: Target[] = [];
   const details: WorkspaceDetails = { lookups: requests };
   const limit = Math.min(10, Math.floor(20 / requests.length));
   for (const { area, query } of requests) {
-    if (area === "calendar_entries" && (!query || /^(today|tomorrow|yesterday|(?:this|last|next) week|\d{4}-\d{2}-\d{2})$/i.test(query))) {
-      const period = prompt.match(/\b(today|tomorrow|yesterday|(?:this|last|next) week|\d{4}-\d{2}-\d{2})\b/i)?.[0];
-      if (period && !/week/i.test(period) && /\b(free|busy|availability|available)\b/i.test(prompt))
-        details.availability = await findContext(db, area, prompt, { name: "search_workspace", arguments: { query: period } }, now);
-      else details.agenda = await agendaReply(db, "check my calendar " + (period ?? "this week"), now);
-      continue;
+    if (area === "calendar_entries") {
+      const calendar = details.availability || details.agenda ? null : await calendarLookup(db, prompt, now, query);
+      if (calendar) Object.assign(details, calendar);
+      if (details.availability || details.agenda) continue;
     }
     if (area === "finance_transactions" || area === "finance_budgets")
       details.monthlyTotalsInCentavos ??= { month: now.slice(0, 7), ...await loadFinanceSummary(db, now.slice(0, 10)) };
@@ -190,6 +159,6 @@ export async function routeMessage(db: D1Database, adapter: Adapter, prompt: str
   if (mode === "move" && requests.length !== 1)
     throw new RequestError("Please move one work session at a time.");
   const targets = await Promise.all(requests.slice(mode === "create" ? 1 : 0)
-    .map(item => writeTarget(db, item, mode, prompt)));
+    .map(({ area, query }) => selectWriteTarget(db, area, query, mode, prompt)));
   return { mode, area, targets, id: targets[0]?.id, revision: targets[0]?.revision };
 }

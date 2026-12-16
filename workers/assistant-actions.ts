@@ -1,6 +1,6 @@
 import { allowed, areas, type Area, type Mode } from "../app/assistant";
 import { isCalendarStart } from "../app/calendar";
-import { calendarAction, loadCalendar } from "../app/calendar.server";
+import { calendarAction } from "../app/calendar.server";
 import { defaultLayout } from "../app/dashboard";
 import { financeAction } from "../app/finances.server";
 import { focusAction } from "../app/focus.server";
@@ -10,8 +10,9 @@ import { planningAction } from "../app/planning.server";
 import { preferenceAction } from "../app/preferences.server";
 import { reminderAction } from "../app/reminders.server";
 import { routineAction } from "../app/routines.server";
-import { assertFree, discardQueuedSession, RequestError } from "./assistant-move";
+import { RequestError } from "./assistant-error";
 import type { Call, Tool } from "./assistant-provider";
+import { discardQueuedSession, guardSessionPlacements } from "./assistant-session";
 import {
   deleteStatement,
   guard,
@@ -172,11 +173,12 @@ async function prepare(
           const start = form.get("starts_at"),
             duration = Number(form.get("duration"));
           if (!isCalendarStart(start) || !Number.isSafeInteger(duration) || duration < 1) invalid();
-          if (creating || duration > Number(before?.duration)) {
-            const version = await db.prepare("SELECT version FROM calendar_clock").first("version");
-            assertFree((await loadCalendar(db)).entries, id, start, duration);
-            statements.push(guard(db, "(SELECT version FROM calendar_clock)=?", version));
-          }
+          statements.push(...(await guardSessionPlacements(db, [{
+            id,
+            starts_at: start,
+            duration,
+            current: before && { starts_at: String(before.starts_at), duration: Number(before.duration) },
+          }])));
         }
         await run(calendarAction, "calendar-" + mode);
         break;
@@ -236,7 +238,35 @@ async function prepare(
   );
   if (deleting && before?.kind === "session")
     statements.push(discardQueuedSession(db, id, String(before.starts_at)));
-  return statements;
+  // Use the same validated form as Calendar, including its conversion of incoming text.
+  const event = area === "calendar_entries" && creating && form.get("kind") === "event"
+    ? { title: String(form.get("title")).trim(), start: String(form.get("starts_at")) }
+    : null;
+  return { statements, event };
+}
+
+type ProposedEvent = { title: string; start: string };
+
+async function guardNewEvents(db: D1Database, events: ProposedEvent[]) {
+  const data = JSON.stringify(events);
+  const sameEvent = "candidate.starts_at = event.starts_at AND candidate.title = event.title COLLATE NOCASE";
+  const conflict = `WITH requested AS (
+    SELECT key AS position, json_extract(value, '$.start') AS starts_at, json_extract(value, '$.title') AS title
+    FROM json_each(?)
+  )
+  SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM requested AS event JOIN requested AS candidate ON ${sameEvent}
+      WHERE candidate.position > event.position) THEN 'proposed'
+    WHEN EXISTS (SELECT 1 FROM requested AS event JOIN calendar_entries AS candidate ON ${sameEvent}
+      WHERE candidate.deleted_at IS NULL AND candidate.kind = 'event') THEN 'saved'
+  END AS duplicate`;
+  const duplicate = await db.prepare(conflict).bind(data).first<string>("duplicate");
+  if (duplicate === "proposed")
+    throw new RequestError("The schedule contains a duplicate event. Check the dates and try again.");
+  if (duplicate === "saved")
+    throw new RequestError("An event with the same title and start time already exists. No events were added.");
+  // Recheck inside the atomic batch in case another client created a matching event.
+  return guard(db, `(${conflict}) IS NULL`, data);
 }
 
 export async function planChanges(
@@ -260,7 +290,7 @@ export async function planChanges(
   if (!list.length || list.length > 10) invalid();
   const calendarBatch = area === "calendar_entries" && list.length > 1;
   if (calendarBatch && mode !== "create") invalid();
-  const events: { title: string; start: string }[] = [];
+  const events: ProposedEvent[] = [];
   const used = new Set<string>();
   const names = new Set(permitted(area, mode));
   const references = new Set<RecordContext>();
@@ -291,13 +321,6 @@ export async function planChanges(
     if ((mode === "delete") !== (patch.size === 0)) invalid();
     if (calendarBatch && (patch.get("kind") !== "event" || (patch.get("recurrence") ?? "none") !== "none"))
       throw new RequestError("Add recurring events and linked work sessions one at a time.");
-    if (area === "calendar_entries" && mode === "create" && patch.get("kind") === "event") {
-      const title = patch.get("title")?.trim() ?? "";
-      const start = patch.get("starts_at") ?? "";
-      if (events.some(event => event.start === start && event.title === title))
-        throw new RequestError("The schedule contains a duplicate event. Check the dates and try again.");
-      events.push({ title, start });
-    }
     const creating = mode === "create";
     const target = records.find(
       (r) => r.area === area && r.id === item.id && r.row.revision === item.revision,
@@ -306,19 +329,11 @@ export async function planChanges(
     const id = creating ? (area === "journal_entries" ? patch.get("day") : crypto.randomUUID()) : target!.id;
     if (!id || used.has(id)) invalid();
     used.add(id);
-    statements.push(...(await prepare(db, area, mode, id, target, patch, command)));
+    const prepared = await prepare(db, area, mode, id, target, patch, command);
+    if (prepared.event) events.push(prepared.event);
+    statements.push(...prepared.statements);
   }
-  if (events.length) {
-    const data = JSON.stringify(events);
-    const unique = `NOT EXISTS (SELECT 1 FROM json_each(?) AS requested
-      JOIN calendar_entries AS entry ON entry.starts_at = json_extract(requested.value, '$.start')
-      WHERE entry.deleted_at IS NULL AND entry.kind='event'
-        AND entry.title = json_extract(requested.value, '$.title') COLLATE NOCASE)`;
-    if (!await db.prepare("SELECT " + unique + " AS available").bind(data).first("available"))
-      throw new RequestError("An event with the same title and start time already exists. No events were added.");
-    // Recheck inside the atomic batch in case another client saved the list.
-    statements.unshift(guard(db, unique, data));
-  }
+  if (events.length) statements.unshift(await guardNewEvents(db, events));
   if (references.size) {
     const records = [...references];
     const conditions = records.map(

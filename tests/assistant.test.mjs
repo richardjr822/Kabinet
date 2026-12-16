@@ -211,6 +211,115 @@ function client(db, adapter) {
     return response.json();
   };
 }
+
+test("automatic agenda refreshes keep the selected Manila week and reread the calendar", async (t) => {
+  const { db } = await fixture(t);
+  // Manila has already reached Monday while UTC is still on Sunday.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T00:15:00+08:00") });
+  const add = (title, startsAt) => db.prepare(
+    "INSERT INTO calendar_entries(id,kind,title,starts_at,duration,recurrence) VALUES (?,'event',?,?,30,'none')",
+  ).bind(randomUUID(), title, startsAt);
+  await db.batch([
+    add("This week appointment", "2026-12-14T08:00"),
+    add("Next week appointment", "2026-12-21T08:00"),
+  ]);
+  let providerCalls = 0;
+  const send = client(db, async () => {
+    providerCalls++;
+    return null;
+  });
+  const ask = (prompt, chat) => send("send", { mode: "auto", prompt, chat });
+  const initial = await ask("What’s my schedule this week?");
+  assert.match(initial.done, /This week appointment/);
+  const chat = initial.chat;
+  assert.match((await ask("How about next week?", chat)).done, /Next week appointment/);
+
+  await add("New next week appointment", "2026-12-27T11:00").run();
+  const refreshed = await ask("Check the calendar", chat);
+  assert.match(refreshed.done, /New next week appointment/);
+  assert.doesNotMatch(refreshed.done, /This week appointment/);
+
+  await db.prepare("UPDATE calendar_entries SET title='Renamed appointment' WHERE title='New next week appointment'").run();
+  const repeated = await ask("Check again", chat);
+  assert.match(repeated.done, /Renamed appointment/);
+  assert.doesNotMatch(repeated.done, /New next week appointment|This week appointment/);
+  assert.equal(providerCalls, 0);
+});
+
+test("automatic agenda dates carry through refreshes and reset across topics and chats", async (t) => {
+  const { db } = await fixture(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-15T12:00:00+08:00") });
+  await db.prepare(`INSERT INTO calendar_entries(id,kind,title,starts_at,duration,recurrence) VALUES
+    (?,'event','This week appointment','2026-12-15T08:00',30,'none'),
+    (?,'event','Specific appointment','2026-12-31T08:00',30,'none'),
+    (?,'event','Adjacent appointment','2027-01-01T08:00',30,'none')`).bind(randomUUID(), randomUUID(), randomUUID()).run();
+  const send = client(db, async (input, delta) => {
+    assert.equal(input.tool, undefined);
+    delta("Different topic.");
+    return null;
+  });
+  const ask = (prompt, chat) => send("send", { mode: "auto", prompt, chat });
+  const initial = await ask("What's my schedule this week?");
+  const chat = initial.chat;
+  assert.match((await ask("And 2026-12-31?", chat)).done, /Specific appointment/);
+  const refresh = await ask("Check the calendar", chat);
+  assert.match(refresh.done, /Specific appointment/);
+  assert.doesNotMatch(refresh.done, /Adjacent appointment|This week appointment/);
+
+  const otherChat = await ask("Check the calendar");
+  assert.notEqual(otherChat.chat, chat);
+  assert.match(otherChat.done, /This week appointment/);
+  assert.doesNotMatch(otherChat.done, /Specific appointment/);
+  assert.equal((await ask("Tell me a joke", chat)).done, "Different topic.");
+  const reset = await ask("Check the calendar", chat);
+  assert.match(reset.done, /This week appointment/);
+  assert.doesNotMatch(reset.done, /Specific appointment/);
+  assert.match((await ask("How about 2026-02-30?", chat)).done, /valid calendar date/);
+  assert.match((await ask("Check the calendar", chat)).done, /This week appointment/);
+});
+
+test("automatic calendar lookups use the period in the current message and keep availability busy-only", async (t) => {
+  const { db } = await fixture(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-30T12:00:00+08:00") });
+  const date = "2026-12-31";
+  await db.prepare(`INSERT INTO calendar_entries(id,kind,title,starts_at,duration,recurrence)
+    VALUES (?,'event','Private appointment',?,30,'daily')`).bind(randomUUID(), date + "T08:00").run();
+  const busy = day => ({ start: day + "T08:00", end: day + "T08:30" });
+  let lookupQuery = "";
+  const send = client(db, async (input, delta) => {
+    if (input.tool) return { name: "prepare_workspace", arguments: {
+      mode: "ask", lookups: [{ area: "calendar_entries", query: lookupQuery }],
+    } };
+    const { prompt, details } = JSON.parse(input.messages.at(-1).content);
+    if (prompt.includes("free")) {
+      if (prompt.includes("this week")) {
+        assert.deepEqual(details.availability, {
+          startDay: "2026-12-28", endDay: "2027-01-03",
+          busy: [date, "2027-01-01", "2027-01-02", "2027-01-03"].map(busy),
+        });
+      } else if (prompt.includes(" and ")) {
+        assert.deepEqual(details.availability, [date, "2027-01-02"].map(day => ({ day, busy: [busy(day)] })));
+      } else assert.deepEqual(details.availability, { day: date, busy: [busy(date)] });
+      assert.equal(details.agenda, undefined);
+      assert.doesNotMatch(JSON.stringify(details), /Private appointment/);
+      delta("Checked availability.");
+    } else {
+      assert.match(details.agenda, /Private appointment/);
+      delta("One appointment.");
+    }
+    return null;
+  });
+  const ask = (prompt) => send("send", { mode: "auto", prompt });
+  assert.equal((await ask(`Summarize my calendar for ${date}`)).done, "One appointment.");
+  assert.equal((await ask(`When am I free on ${date}?`)).done, "Checked availability.");
+  assert.equal((await ask("When am I free tomorrow?")).done, "Checked availability.");
+  assert.equal((await ask("When am I free this week?")).done, "Checked availability.");
+  assert.equal((await ask(`Am I free on ${date} and 2027-01-02?`)).done, "Checked availability.");
+  assert.match((await ask("When am I free?")).error, /Include the date/);
+  lookupQuery = date;
+  assert.match((await ask("When am I free?")).error, /include the record name or search phrase/);
+});
+
 function change(target, patch) {
   return {
     id: target?.id ?? null,
@@ -432,6 +541,8 @@ test("a stale checked calendar or revision aborts the whole write batch", async 
   assert.ok((await events(api.respond(db, adapter, request))).at(-1).error);
   assert.deepEqual(await read(), before);
   assert.equal(await db.prepare("SELECT count(*) n FROM assistant_turns").first("n"), 0);
+  assert.equal(await db.prepare("SELECT 1 FROM retired_personal_ids WHERE resource='assistant_send' AND id=?")
+    .bind(request.requestId).first(), null);
   await db.prepare("DROP TRIGGER racing_event").run();
   const editDuring = async (...args) => {
     await db.prepare("UPDATE calendar_entries SET revision=revision+1 WHERE id=?").bind(id).run();

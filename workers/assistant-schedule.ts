@@ -1,7 +1,9 @@
-import type { CalendarProposal } from "../app/assistant";
+import type { CalendarProposal, Turn } from "../app/assistant";
 import { isCalendarDate } from "../app/calendar";
 import { calendarAgenda } from "../app/calendar.server";
+import { RequestError } from "./assistant-error";
 import type { Call } from "./assistant-provider";
+import { calendarAvailability } from "./assistant-search";
 
 const days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const weekday = /^(?:mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\.?$/i;
@@ -11,19 +13,49 @@ function weekStart(today: Date, offset: number) {
   return today.getTime() + (offset * 7 - (today.getUTCDay() + 6) % 7) * dayMs;
 }
 
+const defaultAgendaPeriod = "this week";
+const dayOffsets = new Map([["today", 0], ["tomorrow", 1], ["yesterday", -1]]);
+const weekOffsets = new Map([["this week", 0], ["next week", 1], ["last week", -1]]);
+const periodPattern = [...dayOffsets.keys(), ...weekOffsets.keys(), "\\d{4}-\\d{2}-\\d{2}"].join("|");
+const wholePeriod = new RegExp("^(" + periodPattern + ")$", "i");
+const periodsInMessage = new RegExp("\\b(" + periodPattern + ")\\b", "gi");
+const periodAtEnd = new RegExp(" (?:for |on )?(" + periodPattern + ")$");
+const followupPeriod = new RegExp("^(?:(?:what|how) about |and )?(" + periodPattern + ")$");
+
 // Match whole read requests so planning, edits and questions about specific items
 // still follow the selected assistant action.
 function agendaRequest(prompt: string) {
   const text = prompt.toLowerCase().trim().replace(/’/g, "'").replace(/\s+/g, " ")
     .replace(/[?!.]+$/, "").replace(/^(?:(?:can|could|would) you )?(?:please )?/, "");
-  const period = / (?:for |on )?(today|tomorrow|yesterday|(?:this|next|last) week|\d{4}-\d{2}-\d{2})$/.exec(text);
-  const question = period ? text.slice(0, period.index) : text;
-  const lookup = /^(?:check|show(?: me)?|list|read|tell me|what(?:'s| is| are)(?: on| in)?|what do i have on) (?:my |the )?(?:schedule|agenda|calendar|appointments|events)(?: like)?$/;
+  const followup = followupPeriod.exec(text);
+  if (followup || /^(?:(?:check|show(?: me)?|look)(?: it)? again|refresh(?: it| again)?)$/.test(text))
+    return { period: followup?.[1], followup: true };
+  const message = text.replace(/ again$/, "");
+  const period = periodAtEnd.exec(message);
+  const question = (period ? message.slice(0, period.index) : message).replace(/ again$/, "");
+  const lookup = /^(?:check|refresh|show(?: me)?|list|read|tell me|what(?:'s| is| are)(?: on| in)?|what do i have on) (?:my |the )?(?:schedule|agenda|calendar|appointments|events)(?: like)?$/;
   const overview = /^what does my (?:schedule|calendar|agenda) look like$/;
   const dated = /^(?:what do i have(?: scheduled| going on)?|what(?:'s| is) scheduled|my (?:schedule|agenda|calendar))$/;
   if (lookup.test(question) || overview.test(question) || (period && dated.test(question)))
-    return { period: period?.[1] };
+    return { period: period?.[1], followup: false };
   return null;
+}
+
+function directAgendaPeriod(prompt: string, now: string, turns: Turn[]) {
+  const request = agendaRequest(prompt);
+  if (!request) return null;
+  if (request.period && !request.followup) return request.period;
+  let hasAgendaContext = false;
+  for (let index = turns.length - 1; index >= 0; index--) {
+    const turn = turns[index];
+    // Only consecutive turns answered by the local agenda count as context.
+    const previous = turn.provider === "Pip" ? agendaRequest(turn.prompt) : null;
+    if (!previous || (previous.period && !agendaRange(previous.period, now))) break;
+    hasAgendaContext = true;
+    const period = request.period ?? previous.period;
+    if (period) return period;
+  }
+  return !request.followup || hasAgendaContext ? defaultAgendaPeriod : null;
 }
 
 const dateLabel = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" });
@@ -40,24 +72,52 @@ function timeRange(at: number, duration: number) {
   return start + " – " + timeLabel.format(until) + nextDay;
 }
 
-export async function agendaReply(db: D1Database, prompt: string, now: string, previousPrompt?: string) {
-  const previous = previousPrompt ? agendaRequest(previousPrompt) : null;
-  const followup = previous && /^(?:(?:what|how) about |and )?(today|tomorrow|yesterday|(?:this|last|next) week|\d{4}-\d{2}-\d{2})[?.!]?$/i.exec(prompt.trim());
-  const request = followup ? { period: followup[1].toLowerCase() } : agendaRequest(prompt);
-  if (!request) return null;
-  const period = request.period ?? previous?.period ?? "this week";
+function agendaRange(period: string, now: string) {
+  if (isCalendarDate(period)) return { start: period, end: period };
+  const week = weekOffsets.get(period);
+  const offset = dayOffsets.get(period) ?? week;
+  if (offset === undefined) return null;
+  // UTC midnight here represents a date on the Manila calendar.
   const today = new Date(now.slice(0, 10) + "T00:00Z");
-  const week = period.endsWith(" week");
-  let start = today.getTime();
-  if (week) start = weekStart(today, period === "next week" ? 1 : period === "last week" ? -1 : 0);
-  else if (period === "tomorrow") start += dayMs;
-  else if (period === "yesterday") start -= dayMs;
-  else if (isCalendarDate(period)) start = Date.parse(period + "T00:00Z");
-  else if (period !== "today") return "Please use a valid calendar date in YYYY-MM-DD format.";
-  const end = week ? start + 6 * dayMs : start;
+  const first = week === undefined ? today.getTime() + offset * dayMs : weekStart(today, week);
+  const start = day(first);
+  const end = day(first + (week === undefined ? 0 : 6 * dayMs));
+  return isCalendarDate(start) && isCalendarDate(end) ? { start, end } : null;
+}
+
+export async function directAgendaReply(db: D1Database, prompt: string, now: string, turns: Turn[]) {
+  const period = directAgendaPeriod(prompt, now, turns);
+  return period ? agendaReply(db, period, now) : null;
+}
+
+// A routed lookup can ask about multiple periods. Resolve them once from the
+// current message, without letting a provider choose dates or disclose titles for availability.
+export async function calendarLookup(db: D1Database, prompt: string, now: string, query: string) {
+  const busyOnly = /\b(free|busy|availability|available)\b/i.test(prompt);
+  if (!busyOnly && query && !wholePeriod.test(query)) return null;
+  const periods = [...new Set(prompt.toLowerCase().match(periodsInMessage))];
+  if (periods.length > 5) throw new RequestError("Please name up to five calendar periods.");
+  if (busyOnly) {
+    if (!periods.length) throw new RequestError("Include the date or week to check availability.");
+    const results = await Promise.all(periods.map(period => {
+      const range = agendaRange(period, now);
+      if (!range) throw new RequestError("Please use a valid calendar date in YYYY-MM-DD format.");
+      return calendarAvailability(db, range.start, range.end);
+    }));
+    return { availability: results.length === 1 ? results[0] : results };
+  }
+  if (!periods.length) periods.push(defaultAgendaPeriod);
+  const replies = await Promise.all(periods.map(period => agendaReply(db, period, now)));
+  return { agenda: replies.join("\n\n") };
+}
+
+async function agendaReply(db: D1Database, period: string, now: string) {
+  const range = agendaRange(period, now);
+  if (!range) return "Please use a valid calendar date in YYYY-MM-DD format.";
+  const { start, end } = range;
   const limit = 50;
-  const items = await calendarAgenda(db, day(start) + "T00:00", day(end), limit + 1);
-  const lines = [dateLabel.formatRange(start, end) + " · Manila time"];
+  const items = await calendarAgenda(db, start + "T00:00", end, limit + 1);
+  const lines = [dateLabel.formatRange(Date.parse(start + "T00:00Z"), Date.parse(end + "T00:00Z")) + " · Manila time"];
   if (!items.length) lines.push("Nothing scheduled on your calendar.");
   let lastDay = "";
   for (const item of items.slice(0, limit)) {

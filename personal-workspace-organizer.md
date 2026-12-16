@@ -42,9 +42,12 @@ Use the isolated fixture instructions above with **synthetic data only**. Develo
 ### Assistant
 
 - Open Pip from any page. Describe what you want to look up or change. Name the relevant items, such as a task and its project. Pip can use the current view for questions like "What's here?".
-- Ask "What is my schedule this week?" for the Monday through Sunday calendar in Manila time. Pip reads events, work sessions and open deadlines directly from the workspace. A follow-up like "check the calendar" refreshes the previous request. Shared weekly time ranges still show a preview before saving.
+- Ask "What is my schedule this week?" for the Monday through Sunday calendar in Manila time. Follow with "How about next week?" and "Check the calendar" to refresh next week's events, work sessions and open deadlines. Pip looks back up to six turns in the same chat. After changing topics, name the day or week again.
+- For availability, name a day or week, such as "When am I free next week?" The calendar lookup supplies occupied times only. For a list of event titles, ask for the agenda.
+- Shared weekly time ranges show a preview before saving. When Pip adds events, it checks for duplicates in the request and on the calendar. "Studio" and "studio" at the same start time count as a duplicate. If any event conflicts with this rule, Pip saves none of the proposed events.
 - For other workspace questions, Pip can look up related records across areas. A lookup returns up to ten matches per query and twenty records overall. Long notes and journal entries may be excerpted. The configured provider may receive relevant records, including journal and finance data, and up to six prior turns. Start a new chat to omit earlier turns.
-- Ask directly to create, edit, delete or move records. Include the current name or date and the names of any linked items. Ambiguous matches require more detail. The server validates revisions, checks linked work sessions for conflicts and saves changes with recovery history. Use separate commands for task status and task field edits. Pip cannot configure push devices, change provider credentials or enable email.
+- Ask directly to create, edit, delete or move records. To delete a named record, give its full name, including punctuation such as the middle dot in "Draft · internal". Include a date like 2030-06-01 to distinguish same-name events. Ambiguous matches require more detail. Use separate commands for task status and task field edits. Pip cannot configure push devices, change provider credentials or enable email.
+- Pip checks for conflicts when creating, extending, moving or restoring a work session. If the calendar changes during the check, review the current schedule and try again. A failed change leaves the session, pending reminders and recovery history intact.
 
 ### Provider configuration and release checks
 

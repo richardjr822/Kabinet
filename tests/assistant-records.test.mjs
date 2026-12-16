@@ -231,6 +231,93 @@ test("automatic chat resolves named links, blocks ambiguous writes and keeps unr
   assert.equal((await send("state")).history.length, 1);
 });
 
+test("automatic deletion requires the full source title, including a middle dot", async (t) => {
+  const db = await fixture(t);
+  const id = randomUUID();
+  const title = "Draft · internal";
+  await db.prepare("INSERT INTO tasks(id,title,revision) VALUES (?,?,2)").bind(id, title).run();
+  const targets = [];
+  const send = client(db, async (input) => {
+    const data = JSON.parse(input.messages.at(-1).content);
+    if (input.tool?.name === "prepare_workspace") return route("delete", ["tasks", data.prompt.slice("Delete task ".length)]);
+    targets.push(...data.records);
+    return change(data.records[0], {});
+  });
+  const remove = (name) => send("send", { mode: "auto", prompt: `Delete task ${name}` });
+  const read = () => db.prepare("SELECT id,title,revision FROM tasks").first();
+
+  assert.match((await remove("Draft")).error, /exact name or date/);
+  assert.deepEqual(await read(), { id, title, revision: 2 });
+  assert.deepEqual((await send("state")).history, []);
+  assert.deepEqual(targets, []);
+
+  assert.match((await remove(title)).done, /Deleted/);
+  assert.deepEqual(targets, [{ area: "tasks", id, revision: 2, label: title }]);
+  assert.equal(await read(), null);
+  assert.equal((await send("state")).history.length, 1);
+});
+
+test("automatic deletion disambiguates same-name events by their stored start date", async (t) => {
+  const db = await fixture(t);
+  const title = "Planning 2030-06-01";
+  const first = { id: randomUUID(), starts_at: "2030-06-02T09:00", revision: 2 };
+  const second = { id: randomUUID(), starts_at: "2030-06-03T09:00", revision: 4 };
+  const insert = ({ id, starts_at, revision }) => db.prepare(`INSERT INTO calendar_entries
+    (id,kind,title,starts_at,duration,recurrence,revision) VALUES (?,'event',?,?,60,'none',?)`)
+    .bind(id, title, starts_at, revision).run();
+  const read = async () => (await db.prepare(`SELECT id,starts_at,revision FROM calendar_entries
+    WHERE deleted_at IS NULL ORDER BY starts_at`).all()).results;
+  const selected = [];
+  const send = client(db, async (input) => {
+    if (input.tool?.name === "prepare_workspace") return route("delete", ["calendar_entries", title]);
+    const { records } = JSON.parse(input.messages.at(-1).content);
+    selected.push(...records);
+    return change(records[0], {});
+  });
+  const remove = (date = "") => send("send", { mode: "auto", prompt: `Delete event ${title}${date && ` on ${date}`}` });
+
+  await insert(first);
+  assert.match((await remove("2030-06-01")).error, /exact name or date/);
+  assert.deepEqual(await read(), [first]);
+  assert.deepEqual((await send("state")).history, []);
+
+  await insert(second);
+  assert.match((await remove()).error, /Several records/);
+  assert.deepEqual(await read(), [first, second]);
+  assert.deepEqual((await send("state")).history, []);
+  assert.deepEqual(selected, []);
+
+  assert.match((await remove("2030-06-03")).done, /Deleted/);
+  assert.deepEqual(selected, [{ area: "calendar_entries", id: second.id, revision: 4, label: `${title} · 2030-06-03 09:00` }]);
+  assert.deepEqual(await read(), [first]);
+  assert.equal(await db.prepare("SELECT revision FROM calendar_entries WHERE id=? AND deleted_at IS NOT NULL")
+    .bind(second.id).first("revision"), 5);
+  assert.equal((await send("state")).history.length, 1);
+});
+
+test("automatic deletion rejects a full search page even when only one visible name is exact", async (t) => {
+  const db = await fixture(t);
+  const id = randomUUID();
+  const insert = db.prepare("INSERT INTO tasks(id,title,created_at) VALUES (?,?,?)");
+  await db.batch([
+    insert.bind(id, "Draft", "2030-06-02T00:00:00.000Z"),
+    ...Array.from({ length: 24 }, (_, i) => insert.bind(randomUUID(), `Draft ${i}`, "2030-06-02T00:00:00.000Z")),
+    insert.bind(randomUUID(), "Draft", "2030-06-01T00:00:00.000Z"),
+  ]);
+  let writeCalls = 0;
+  const send = client(db, async (input) => {
+    if (input.tool?.name === "prepare_workspace") return route("delete", ["tasks", "Draft"]);
+    writeCalls++;
+    const { records } = JSON.parse(input.messages.at(-1).content);
+    return change(records[0], {});
+  });
+
+  assert.match((await send("send", { mode: "auto", prompt: "Delete task Draft" })).error, /Several records/);
+  assert.equal(writeCalls, 0);
+  assert.equal(await db.prepare("SELECT count(*) AS n FROM tasks WHERE title='Draft'").first("n"), 2);
+  assert.deepEqual((await send("state")).history, []);
+});
+
 test("calendar availability is authorized by the current prompt and reports only occupied intervals", async (t) => {
   const db = await fixture(t);
   const task = randomUUID();

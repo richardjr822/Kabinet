@@ -58,6 +58,19 @@ export async function calendarAgenda(db: D1Database, clock: string, end: string,
     .sort((a, b) => a.start.localeCompare(b.start)).slice(0, limit);
 }
 
+export type OccupiedEntry = Pick<CalendarEntry, "id" | "revision" | "starts_at" | "duration" | "recurrence" | "until_date">;
+
+// Capture the clock and the occupied intervals together. Even an empty calendar has a version.
+export async function calendarOccupancy(db: D1Database) {
+  const [clock, entries] = await db.batch<{ version: number } | OccupiedEntry>([
+    db.prepare("SELECT version FROM calendar_clock WHERE id=1"),
+    db.prepare(`SELECT id, revision, starts_at, duration, recurrence, until_date
+                FROM calendar_entries AS entry WHERE ${visibleEntry}`),
+  ]);
+  const row = clock.results[0];
+  return { version: row && "version" in row ? row.version : null, entries: entries.results as OccupiedEntry[] };
+}
+
 export async function loadCalendar(db: D1Database): Promise<{ entries: CalendarEntry[]; moves: CalendarMove[] }> {
   const [entries, moves] = await db.batch<CalendarEntry | CalendarMove>([
     db.prepare(`SELECT ${entryColumns} FROM calendar_entries AS entry WHERE ${visibleEntry} ORDER BY starts_at, id`),
@@ -155,14 +168,13 @@ async function moveEntry(db: D1Database, id: string, revision: number, startsAt:
   return history.meta.changes && updated.meta.changes ? saved : moveConflict;
 }
 
-export function moveStatements(db: D1Database, entry: CalendarEntry, startsAt: string, moveId: string, version?: number | null) {
+export function moveStatements(db: D1Database, entry: CalendarEntry, startsAt: string, moveId: string) {
   const { id, revision } = entry;
-  const guard = version == null ? "" : " AND (SELECT version FROM calendar_clock) = ?";
   return [
     db.prepare(`INSERT INTO calendar_moves (id, entry_id, previous_start, new_start, entry_revision)
                 SELECT ?, id, starts_at, ?, revision + 1 FROM calendar_entries
-                WHERE id = ? AND revision = ? AND deleted_at IS NULL AND ${eligibleTask}${guard}`)
-      .bind(moveId, startsAt, id, revision, entry.task_id, startsAt, ...(version == null ? [] : [version])),
+                WHERE id = ? AND revision = ? AND deleted_at IS NULL AND ${eligibleTask}`)
+      .bind(moveId, startsAt, id, revision, entry.task_id, startsAt),
     db.prepare(`UPDATE calendar_entries SET starts_at = ?, revision = revision + 1
                 WHERE id = ? AND revision = ? AND deleted_at IS NULL
                   AND EXISTS (SELECT 1 FROM calendar_moves WHERE id = ?)`)

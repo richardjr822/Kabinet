@@ -216,6 +216,115 @@ test("concurrent retries consume one assistant receipt atomically with the task 
     assert.equal(await a.prepare("SELECT count(*) n FROM " + table).first("n"), 1);
 });
 
+function beforeCalendarWrite(db, interleave) {
+  const writes = new WeakSet();
+  return {
+    prepare(sql) {
+      const statement = db.prepare(sql);
+      if (!/^\s*(?:INSERT INTO|UPDATE) calendar_entries\b/i.test(sql)) return statement;
+      return {
+        bind(...values) {
+          const bound = statement.bind(...values);
+          writes.add(bound);
+          return bound;
+        },
+      };
+    },
+    async batch(statements) {
+      if (statements.some((statement) => writes.has(statement))) await interleave();
+      return db.batch(statements);
+    },
+  };
+}
+
+function sessionChange(mode, fields, targets, target) {
+  return {
+    request: {
+      op: "send", requestId: randomUUID(), providerRevision: 0, area: "calendar_entries",
+      mode, targets, prompt: `${mode} the writing session`,
+    },
+    provider: async () => ({
+      name: "change_records",
+      arguments: { changes: [{
+        id: target?.id ?? null,
+        revision: target?.revision ?? null,
+        fields: Object.entries(fields).map(([name, value]) => ({ name, value })),
+      }] },
+    }),
+  };
+}
+
+async function assertNoAssistantWrite(db, requestId) {
+  for (const table of ["assistant_commands", "assistant_turns", "assistant_changes"]) {
+    assert.equal(await db.prepare(`SELECT count(*) AS n FROM ${table}`).first("n"), 0);
+  }
+  assert.equal(await db.prepare("SELECT id FROM retired_personal_ids WHERE id=?").bind(requestId).first(), null);
+}
+
+test("Pip session creation rolls back when an overnight recurrence arrives before the write", async (t) => {
+  const { a, b } = await fixture(t);
+  const task = randomUUID(), event = randomUUID();
+  const start = "2030-01-09T00:00";
+  await a.prepare("INSERT INTO tasks(id,title) VALUES (?,'Draft')").bind(task).run();
+  const { request, provider } = sessionChange("create", {
+    kind: "session", title: "Writing", task_id: task, starts_at: start, duration: "60",
+  }, [{ area: "tasks", id: task, revision: 0 }]);
+
+  const racingClient = beforeCalendarWrite(a, async () => {
+    assert.equal((await action("calendarAction", b, "calendar-create", {
+      id: event, kind: "event", title: "Overnight", starts_at: "2030-01-01T23:30", duration: 60,
+      recurrence: "weekly", until_date: "2030-01-29",
+    })).saved, true);
+  });
+  assert.match((await assistant(racingClient, request, provider)).error, /Could not confirm/);
+  await assertNoAssistantWrite(b, request.requestId);
+  assert.deepEqual((await api.loadCalendar(b)).entries.map(({ id }) => id), [event]);
+  assert.match((await assistant(a, request, provider)).error, /overlaps/);
+
+  assert.equal((await action("calendarAction", b, "calendar-delete", { id: event, revision: 0 })).saved, true);
+  assert.equal((await assistant(a, request, provider)).receipt, request.requestId);
+  const [session] = (await api.loadCalendar(b)).entries;
+  assert.deepEqual([session.title, session.task_id, session.starts_at, session.duration, session.revision],
+    ["Writing", task, start, 60, 0]);
+});
+
+test("Pip session extension guards new occupancy and leaves title-only edits available", async (t) => {
+  const { a, b } = await fixture(t);
+  const task = randomUUID(), session = randomUUID(), event = randomUUID();
+  const startsAt = "2030-01-09T10:00";
+  await a.batch([
+    a.prepare("INSERT INTO tasks(id,title) VALUES (?,'Draft')").bind(task),
+    a.prepare(`INSERT INTO calendar_entries(id,kind,title,task_id,starts_at,duration,recurrence)
+      VALUES (?,'session','Writing',?,?,30,'none')`).bind(session, task, startsAt),
+  ]);
+  const area = "calendar_entries";
+  const target = { area, id: session, revision: 0 };
+  const { request, provider } = sessionChange("edit", { duration: "60" }, [target], target);
+  const readSession = () => b.prepare("SELECT title, starts_at, duration, revision FROM calendar_entries WHERE id=?")
+    .bind(session).first();
+  const addEvent = (id) => action("calendarAction", b, "calendar-create", {
+    id, kind: "event", title: "Review", starts_at: "2030-01-09T10:30", duration: 30,
+  });
+  const racingClient = beforeCalendarWrite(a, async () => assert.equal((await addEvent(event)).saved, true));
+  assert.match((await assistant(racingClient, request, provider)).error, /Could not confirm/);
+  await assertNoAssistantWrite(b, request.requestId);
+  assert.deepEqual(await readSession(), { title: "Writing", starts_at: startsAt, duration: 30, revision: 0 });
+  assert.match((await assistant(a, request, provider)).error, /overlaps/);
+
+  assert.equal((await action("calendarAction", b, "calendar-delete", { id: event, revision: 0 })).saved, true);
+  assert.equal((await assistant(a, request, provider)).receipt, request.requestId);
+  assert.deepEqual(await readSession(), { title: "Writing", starts_at: startsAt, duration: 60, revision: 1 });
+
+  assert.equal((await addEvent(randomUUID())).saved, true);
+  const current = { ...target, revision: 1 };
+  const rename = sessionChange("edit", { title: "Revising" }, [current], current);
+  assert.equal((await assistant(a, rename.request, rename.provider)).receipt, rename.request.requestId);
+  assert.deepEqual(await readSession(), { title: "Revising", starts_at: startsAt, duration: 60, revision: 2 });
+  const [command] = (await assistant(b, { op: "state" })).history;
+  assert.equal((await assistant(a, { op: "undo", command: command.id, ids: [command.changes[0].id] })).saved, true);
+  assert.deepEqual(await readSession(), { title: "Writing", starts_at: startsAt, duration: 60, revision: 3 });
+});
+
 test("assistant recovery cannot move work over an event added by another client", async (t) => {
   const { a, b } = await fixture(t);
   const task = randomUUID(), session = randomUUID(), event = randomUUID();
@@ -243,15 +352,7 @@ test("assistant recovery cannot move work over an event added by another client"
   assert.equal((await action("calendarAction", b, "calendar-delete", { id: event, revision: 0 })).saved, true);
 
   const racingEvent = randomUUID();
-  let batches = 0;
-  const racingClient = {
-    prepare: (sql) => a.prepare(sql),
-    async batch(statements) {
-      // The first batch reads availability. Insert the event just before the undo batch commits.
-      if (++batches === 2) assert.equal((await addOverlap(racingEvent)).saved, true);
-      return a.batch(statements);
-    },
-  };
+  const racingClient = beforeCalendarWrite(a, async () => assert.equal((await addOverlap(racingEvent)).saved, true));
   assert.match((await assistant(racingClient, undo)).error, /No changes saved/);
   assert.equal((await assistant(b, { op: "state" })).history[0].changes[0].undone, false);
   assert.equal((await api.loadCalendar(b)).entries.find(({ id }) => id === session).starts_at, moved);
@@ -329,4 +430,95 @@ test("dashboard includes ongoing multi-day events and keeps Manila New Year tota
   ]);
   assert.deepEqual(api.occurrences({ starts_at: "2027-12-31T23:50", recurrence: "monthly", until_date: "2028-03-31" },
     "2027-12-01", "2028-04-30"), ["2027-12-31T23:50", "2028-01-31T23:50", "2028-03-31T23:50"]);
+});
+
+function createPipEvents(db, chat, requestId, events) {
+  return assistant(db, {
+    op: "send", mode: "auto", view: "calendar", providerRevision: 0, chat, requestId, prompt: "Add these calendar events.",
+  }, async ({ tool }) => {
+    if (tool.name === "prepare_workspace") return {
+      name: tool.name, arguments: { mode: "create", lookups: [{ area: "calendar_entries", query: "" }] },
+    };
+    assert.equal(tool.name, "change_records");
+    return { name: tool.name, arguments: { changes: events.map(([title, starts_at]) => ({
+      id: null, revision: null,
+      fields: Object.entries({ kind: "event", title, starts_at, duration: "30" }).map(([name, value]) => ({ name, value })),
+    })) } };
+  });
+}
+
+test("Pip rejects case-insensitive event duplicates in a proposal and against saved events", async (t) => {
+  const { a, b } = await fixture(t);
+  const chat = randomUUID(), savedId = randomUUID();
+  const start = "2030-02-01T10:00", later = "2030-02-01T10:01";
+  const create = (events, requestId = randomUUID()) => createPipEvents(a, chat, requestId, events);
+  const state = () => assistant(b, { op: "state", chat });
+  const events = async () => (await b.prepare(
+    "SELECT id,title,starts_at FROM calendar_entries WHERE deleted_at IS NULL ORDER BY starts_at",
+  ).all()).results;
+
+  assert.match((await create([["Lunch", start], ["  Studio ", start], ["studio", start]])).error, /duplicate event/);
+  assert.deepEqual(await events(), []);
+  const empty = await state();
+  assert.deepEqual(empty.history, []);
+  assert.deepEqual(empty.turns, []);
+
+  assert.equal((await create([["  Studio ", start], ["studio", later]], savedId)).receipt, savedId);
+  const saved = await events();
+  assert.deepEqual(saved.map(({ title, starts_at }) => [title, starts_at]), [["Studio", start], ["studio", later]]);
+  assert.match((await create([["Lunch", later], [" STUDIO ", start]])).error, /already exists\. No events were added/);
+  assert.deepEqual(await events(), saved);
+  const afterFailure = await state();
+  assert.deepEqual(afterFailure.history.map(({ id, changes }) => [id, changes.length]), [[savedId, 2]]);
+  assert.equal(afterFailure.turns.length, 1);
+
+  assert.equal((await action("calendarAction", b, "calendar-delete", { id: saved[0].id, revision: 0 })).saved, true);
+  assert.ok((await create([["STUDIO", start]])).done);
+  assert.deepEqual((await events()).map(({ title }) => title), ["STUDIO", "studio"]);
+});
+
+test("Pip uses SQLite NOCASE when comparing event titles", async (t) => {
+  const { a, b } = await fixture(t);
+  const chat = randomUUID(), start = "2030-02-01T10:00";
+  assert.ok((await createPipEvents(a, chat, randomUUID(), [["Étage", start], ["étage", start]])).done);
+  assert.match((await createPipEvents(a, chat, randomUUID(), [["éTAGE", start]])).error, /already exists/);
+  const rows = await b.prepare("SELECT title FROM calendar_entries ORDER BY rowid").all();
+  assert.deepEqual(rows.results.map(({ title }) => title), ["Étage", "étage"]);
+});
+
+test("Pip compares the same normalized titles that Calendar saves", async (t) => {
+  const { a, b } = await fixture(t);
+  const chat = randomUUID(), start = "2030-02-01T10:00";
+  const create = (events) => createPipEvents(a, chat, randomUUID(), events);
+  const rawTitle = "  Studio \uD800 ";
+  const savedTitle = "Studio \uFFFD";
+  assert.match((await create([[rawTitle, start], [savedTitle, start]])).error, /duplicate event/);
+  assert.ok((await create([[savedTitle, start]])).done);
+  assert.match((await create([[rawTitle, start]])).error, /already exists/);
+  const rows = await b.prepare("SELECT title FROM calendar_entries").all();
+  assert.deepEqual(rows.results, [{ title: savedTitle }]);
+});
+
+test("Pip rolls back the whole event proposal when another client commits a duplicate first", async (t) => {
+  const { a, b } = await fixture(t);
+  const chat = randomUUID(), loser = randomUUID(), winner = randomUUID();
+  const start = "2030-02-01T10:00", later = "2030-02-01T11:00";
+  const racingClient = {
+    prepare: (sql) => a.prepare(sql),
+    async batch(statements) {
+      // The competing request commits after the first client has checked its proposal.
+      const reply = await createPipEvents(b, chat, winner, [["studio", start]]);
+      assert.equal(reply.receipt, winner);
+      return a.batch(statements);
+    },
+  };
+
+  const reply = await createPipEvents(racingClient, chat, loser, [["Lunch", later], ["Studio", start]]);
+  assert.match(reply.error, /Could not confirm the result/);
+  const rows = await b.prepare("SELECT title,starts_at FROM calendar_entries").all();
+  assert.deepEqual(rows.results, [{ title: "studio", starts_at: start }]);
+  const state = await assistant(b, { op: "state", chat });
+  assert.deepEqual(state.history.map(({ id, changes }) => [id, changes.length]), [[winner, 1]]);
+  assert.equal(state.turns.length, 1);
+  assert.equal(await b.prepare("SELECT id FROM retired_personal_ids WHERE resource='assistant_send' AND id=?").bind(loser).first(), null);
 });

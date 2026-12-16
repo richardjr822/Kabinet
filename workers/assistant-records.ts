@@ -1,9 +1,10 @@
 import { allowed, areas, type Area, type Mode, type Target } from "../app/assistant";
-import { RequestError } from "./assistant-move";
+import { RequestError } from "./assistant-error";
 
 export type Row = Record<string, string | number | null> & { revision: number };
 const alerts = "feature in_app push email lead_minutes quiet_start quiet_end";
 const internalFields = new Set(["name_key", "created_at", "updated_at", "deleted_at", "email"]);
+const searchLimit = 25;
 // A closed list for reads, SQL identifiers, snapshots and restoration. No device,
 // identity, credential, delivery or chat table can be requested by a model.
 const columns: Record<Area, string> = {
@@ -40,23 +41,36 @@ export function snapshot(area: Area) {
     .map((f) => "'" + f + "'," + f)
     .join(",")}) FROM ${area} WHERE ${key(area)}=?)`;
 }
-export function label(area: Area, row: Row) {
-  const title = row.title ?? row.name ?? row.day ?? row.feature ?? row.month ?? row.kind ?? areas[area];
-  const detail =
-    row.starts_at ??
-    row.posted_on ??
-    row.starts_on ??
-    (area === "focus_sessions" && row.started_at ? new Date(Number(row.started_at)).toISOString() : "");
-  return String(title) + (detail ? " · " + String(detail).replace("T", " ") : "");
+function recordName(row: Row) {
+  return row.title ?? row.name ?? row.day ?? row.feature ?? row.month ?? row.kind;
 }
 
-export async function search(
+function datedField(row: Row) {
+  return row.starts_at ?? row.posted_on ?? row.starts_on;
+}
+
+function dateDetail(area: Area, row: Row) {
+  return String(datedField(row) ??
+    (area === "focus_sessions" && row.started_at ? new Date(Number(row.started_at)).toISOString() : ""));
+}
+
+export function label(area: Area, row: Row) {
+  const title = recordName(row) ?? areas[area];
+  const detail = dateDetail(area, row);
+  return String(title) + (detail ? " · " + detail.replace("T", " ") : "");
+}
+
+function target(area: Area, row: Row): Target {
+  return { area, id: String(row[key(area)]), revision: row.revision, label: label(area, row) };
+}
+
+async function searchRows(
   db: D1Database,
   area: Area,
-  query = "",
-  offset = 0,
-  move = false,
-): Promise<Target[]> {
+  query: string,
+  offset: number,
+  move: boolean,
+) {
   validArea(area);
   if (
     typeof query !== "string" ||
@@ -95,16 +109,50 @@ export async function search(
     .prepare(
       `SELECT ${list.filter((f) => f !== "body").join(",")} FROM ${area}
     ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""}
-    ORDER BY ${order ? order + " DESC," : ""} ${key(area)} LIMIT 25 OFFSET ?`,
+    ORDER BY ${order ? order + " DESC," : ""} ${key(area)} LIMIT ${searchLimit} OFFSET ?`,
     )
     .bind(...(term ? [term, offset] : [offset]))
     .all<Row>();
-  return rows.results.map((row) => ({
-    area,
-    id: String(row[key(area)]),
-    revision: row.revision,
-    label: label(area, row),
-  }));
+  return rows.results;
+}
+
+export async function search(db: D1Database, area: Area, query = "", offset = 0, move = false): Promise<Target[]> {
+  return (await searchRows(db, area, query, offset, move)).map((row) => target(area, row));
+}
+
+export async function selectWriteTarget(db: D1Database, area: Area, query: string, mode: Mode, prompt: string): Promise<Target> {
+  if (area === "focus_sessions" && mode === "edit") {
+    const active = await db.prepare("SELECT id,revision FROM focus_sessions WHERE ended_at IS NULL")
+      .first<{ id: string; revision: number }>();
+    if (!active) throw new RequestError("There is no active focus timer.");
+    return { area, ...active, label: "Active timer" };
+  }
+  const singleton = area === "workspace_preferences" || area === "journal_settings";
+  if (!singleton && !query) throw new RequestError("Which record do you mean? Include its name or date.");
+  const matches = await searchRows(db, area, singleton ? "" : query, 0, mode === "move");
+  const term = query.toLowerCase();
+  let candidates = matches;
+  if (!singleton) {
+    const name = (row: Row) => String(recordName(row) ?? "").toLowerCase();
+    const exact = matches.filter((row) => name(row) === term);
+    candidates = exact.length || query.length < 2 || mode === "delete"
+      ? exact
+      : matches.filter((row) => name(row).includes(term) || dateDetail(area, row).toLowerCase().includes(term));
+  }
+  if (mode === "delete" && candidates.some((row) => datedField(row) != null)) {
+    // A date inside the name belongs to the name. A day outside it can qualify the deletion.
+    const isoDay = /\b\d{4}-\d{2}-\d{2}\b/g;
+    const datePrompt = term.match(isoDay) ? prompt.toLowerCase().replace(term, " ") : prompt;
+    const dates = new Set(datePrompt.match(isoDay));
+    if (dates.size > 1) throw new RequestError("Include one date to identify the record.");
+    const [date] = dates;
+    if (date) candidates = candidates.filter((row) => String(datedField(row)).slice(0, 10) === date);
+  }
+  if (!candidates.length) throw new RequestError("I couldn’t find that record. Include its exact name or date.");
+  // A full search page may hide another exact match.
+  if (matches.length === searchLimit || candidates.length !== 1)
+    throw new RequestError("Several records match. Include a more specific name or date.");
+  return target(area, candidates[0]);
 }
 
 export type RecordContext = { area: Area; id: string; row: Row; checkins?: Row[]; totalCheckins?: number };

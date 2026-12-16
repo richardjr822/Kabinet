@@ -5,11 +5,12 @@ import { isId } from "../app/form.server";
 import { changeTool, planChanges } from "./assistant-actions";
 import { routeMessage, type WorkspaceDetails } from "./assistant-auto";
 import { ProviderError, type Adapter, type Input } from "./assistant-provider";
-import { moveTool, planMove, RequestError } from "./assistant-move";
+import { RequestError } from "./assistant-error";
+import { moveTool, planMove } from "./assistant-move";
 import { clearHistory, history, undo } from "./assistant-recovery";
 import { guard, providerRecord, resolve, search, validArea } from "./assistant-records";
 import { findContext, searchTool } from "./assistant-search";
-import { agendaReply, calendarCall, weeklySchedule } from "./assistant-schedule";
+import { calendarCall, directAgendaReply, weeklySchedule } from "./assistant-schedule";
 
 const headers = { "Cache-Control": "private, no-store" };
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers });
@@ -170,7 +171,7 @@ export function respond(
             );
           }
           const agenda = message.mode === "ask" && plain
-            ? await agendaReply(db, prompt, now, turns.at(-1)?.prompt)
+            ? await directAgendaReply(db, prompt, now, turns)
             : null;
           signal.throwIfAborted();
           const route = body.mode === "auto" && !agenda

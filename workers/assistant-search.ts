@@ -1,6 +1,6 @@
 import { areas, type Area } from "../app/assistant";
 import { isCalendarDate, manilaNow, occurrences, type CalendarEntry } from "../app/calendar";
-import { RequestError } from "./assistant-move";
+import { RequestError } from "./assistant-error";
 import type { Call, Tool } from "./assistant-provider";
 import { providerRecord, resolve, search } from "./assistant-records";
 
@@ -28,10 +28,11 @@ function requestedDay(query: string, prompt: string, now: string) {
   throw new RequestError("Include the date or say today, tomorrow, or yesterday in your message.");
 }
 
-async function availability(db: D1Database, day: string) {
+export async function calendarAvailability(db: D1Database, day: string, lastDay = day) {
   type Source = Pick<CalendarEntry, "starts_at" | "duration" | "recurrence" | "until_date">;
   const start = day + "T00:00";
   const first = minutes(start);
+  const span = minutes(lastDay + "T00:00") - first + dayMinutes;
   const entries = (
     await db
       .prepare(
@@ -42,15 +43,15 @@ async function availability(db: D1Database, day: string) {
       AND (recurrence<>'none' OR unixepoch(starts_at)+duration*60>unixepoch(?))
       AND (until_date IS NULL OR unixepoch(until_date || 'T23:59')+duration*60>unixepoch(?))`,
       )
-      .bind(day + "T23:59", start, start)
+      .bind(lastDay + "T23:59", start, start)
       .all<Source>()
   ).results;
 
-  // Combine overlapping appointments and share only occupied times within the requested day.
-  const changes = new Int32Array(dayMinutes + 1);
+  // Combine overlapping appointments within the requested Manila day or week.
+  const changes = new Int32Array(span + 1);
   function reserve(at: string, duration: number) {
     const offset = minutes(at) - first;
-    const end = Math.min(dayMinutes, offset + duration);
+    const end = Math.min(span, offset + duration);
     if (end <= 0) return;
     changes[Math.max(0, offset)]++;
     changes[end]--;
@@ -61,8 +62,7 @@ async function availability(db: D1Database, day: string) {
       reserve(entry.starts_at, entry.duration);
       continue;
     }
-    const current = occurrences(entry, day, day)[0];
-    if (current) reserve(current, entry.duration);
+    for (const at of occurrences(entry, day, lastDay)) reserve(at, entry.duration);
     if (entry.starts_at >= start) continue;
     const previous = first - dayMinutes;
     const lastPossible = entry.until_date
@@ -83,17 +83,17 @@ async function availability(db: D1Database, day: string) {
   const busy = [];
   let active = 0;
   let began = 0;
-  for (let minute = 0; minute <= dayMinutes; minute++) {
+  for (let minute = 0; minute <= span; minute++) {
     const next = active + changes[minute];
     if (!active && next) began = minute;
     if (active && !next) {
-      const end = day === "9999-12-31" && minute === dayMinutes ? day + "T24:00" : timestamp(first + minute);
+      const end = lastDay === "9999-12-31" && minute === span ? lastDay + "T24:00" : timestamp(first + minute);
       busy.push({ start: timestamp(first + began), end });
     }
     active = next;
   }
-  if (busy.length > 100) throw new RequestError("This day has too many busy periods to summarize.");
-  return { day, busy };
+  if (busy.length > 100) throw new RequestError("Too many busy periods to summarize. Try a shorter time range.");
+  return day === lastDay ? { day, busy } : { startDay: day, endDay: lastDay, busy };
 }
 
 export function searchTool(area: Area): Tool {
@@ -131,7 +131,7 @@ export async function findContext(db: D1Database, area: Area, prompt: string, ca
   const query = args.query.trim();
   if (area === "calendar_entries") {
     const day = requestedDay(query, prompt, now);
-    if (day) return availability(db, day);
+    if (day) return calendarAvailability(db, day);
   }
   if (query.length < 2 || !prompt.toLowerCase().includes(query.toLowerCase())) {
     throw new RequestError("Include the exact phrase to search for in your message.");
