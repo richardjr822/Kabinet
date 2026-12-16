@@ -9,6 +9,8 @@
     "dev": "react-router dev --host 127.0.0.1",
     "build": "react-router build",
     "typecheck": "wrangler types && react-router typegen && tsc",
+    "test": "node --test --test-concurrency=3 tests/*.test.mjs",
+    "check": "npm run typecheck && npm run build && npm test",
     "db:migrate": "wrangler d1 migrations apply DB --local"
   },
   "dependencies": {

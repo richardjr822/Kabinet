@@ -1,0 +1,2 @@
+# The restore rehearsal verifies migration bytes by SHA-256.
+migrations/*.sql text eol=lf

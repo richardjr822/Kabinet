@@ -15,7 +15,7 @@ npm run dev
 
 Open http://127.0.0.1:5173. Start later sessions with `npm run dev`. The development server uses local D1 storage and allows access at 127.0.0.1 when `LOCAL_WORKSPACE=enabled` in `.dev.vars`. Use sample tasks here. Production builds require Cloudflare Access.
 
-After a schema change, run `npm run db:migrate`. Run `npm run typecheck` and `npm run build` to check the Worker and client.
+After a schema change, run `npm run db:migrate`. Run `npm run check` to typecheck, build the Worker and client, and run the full test suite. GitHub Actions runs the same check on pushes and pull requests. Use `npm test` to repeat the suite against an up-to-date build.
 
 For browser tests with isolated sample records, run the following in a separate PowerShell session. Close the session when finished. The fixture store persists between runs under the ignored Wrangler directory.
 
@@ -56,9 +56,7 @@ In a production build, available configurations come from Worker bindings only. 
 Run with Node 24, email build variables unset and the existing locked dependencies.
 
 ```powershell
-npm run typecheck
-npm run build
-node --test --test-concurrency=3 tests/*.test.mjs
+npm run check
 ```
 
 The built Worker suite intercepts all outbound calls, including Access, OpenAI and push. It uses independent signed sessions, synthetic credentials and temporary D1. The local D1 tests cover history failure, selective undo, reminder timing, stale writes, recovery clearing and a private synthetic upgrade rehearsal.
