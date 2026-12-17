@@ -36,7 +36,22 @@ function unfoldsParagraph(line: string) {
     && !quote.test(line) && !unordered.test(line) && !ordered.test(line);
 }
 
-export function LibraryMarkdown({ body }: { body: string }) {
+function tableCells(line: string) {
+  const cells = line.trim().split(/(?<!\\)\|/);
+  if (cells[0] === "") cells.shift();
+  if (cells.at(-1) === "") cells.pop();
+  return cells.map(cell => cell.trim().replaceAll("\\|", "|"));
+}
+
+function tableHeader(lines: string[], start: number) {
+  if (!lines[start].includes("|") || !lines[start + 1]?.includes("|")) return;
+  const separators = tableCells(lines[start + 1]);
+  if (separators.length < 2 || !separators.every(cell => /^:?-+:?$/.test(cell))) return;
+  const headers = tableCells(lines[start]);
+  if (headers.length === separators.length) return headers;
+}
+
+export function MarkdownBlocks({ body, tables = false }: { body: string; tables?: boolean }) {
   const lines = body.replace(/\r\n?/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let index = 0;
@@ -90,10 +105,40 @@ export function LibraryMarkdown({ body }: { body: string }) {
       continue;
     }
 
+    const headers = tables && tableHeader(lines, start);
+    if (headers) {
+      index++;
+      const rows: string[][] = [];
+      while (index < lines.length && lines[index].includes("|")) {
+        const cells = tableCells(lines[index]);
+        if (cells.length !== headers.length) break;
+        rows.push(cells);
+        index++;
+      }
+      blocks.push(
+        <div key={start} className="markdown-table">
+          <table>
+            <thead><tr>{headers.map((cell, column) => <th key={column} scope="col">{inline(cell)}</th>)}</tr></thead>
+            <tbody>{rows.map((row, position) => (
+              <tr key={position}>{row.map((cell, column) => <td key={column}>{inline(cell)}</td>)}</tr>
+            ))}</tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
     const paragraph = [line];
-    while (index < lines.length && unfoldsParagraph(lines[index])) paragraph.push(lines[index++]);
+    while (index < lines.length && unfoldsParagraph(lines[index]) && !(tables && tableHeader(lines, index)))
+      paragraph.push(lines[index++]);
     blocks.push(<p key={start}>{inline(paragraph.join("\n"))}</p>);
   }
 
-  return <div className="library-markdown">{blocks.length ? blocks : <p className="library-muted">Your preview will appear here.</p>}</div>;
+  return blocks;
+}
+
+export function LibraryMarkdown({ body }: { body: string }) {
+  return <div className="library-markdown">{body.trim()
+    ? <MarkdownBlocks body={body} />
+    : <p className="library-muted">Your preview will appear here.</p>}</div>;
 }

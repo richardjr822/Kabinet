@@ -320,8 +320,8 @@ test("Pip uses Groq server-side, drops reasoning, and only commits a single comp
   });
   const send = assistantClient(mf, token);
   const state = await (await send({ op: "state", section: "settings" })).json();
-  assert.deepEqual(state.providers, ["Groq"]);
-  assert.equal(state.selected, "Groq");
+  assert.deepEqual(state.providers, ["Groq 120B", "Groq"]);
+  assert.equal(state.selected, "Groq 120B");
   assert.ok(!JSON.stringify(state).includes(key));
   const run = async mode => {
     const reply = await (await send({ op: "send", requestId: randomUUID(), providerRevision: 0, area: "tasks",
@@ -333,7 +333,7 @@ test("Pip uses Groq server-side, drops reasoning, and only commits a single comp
   const first = observed[0];
   assert.equal(first.url, "https://api.groq.com/openai/v1/chat/completions");
   assert.equal(first.authenticated, true);
-  assert.equal(first.body.model, "openai/gpt-oss-20b");
+  assert.equal(first.body.model, "openai/gpt-oss-120b");
   assert.equal(first.body.stream, true);
   assert.equal(first.body.include_reasoning, false);
   assert.equal(first.body.tools, undefined);

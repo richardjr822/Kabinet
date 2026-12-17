@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { Link, useBeforeUnload, useRevalidator } from "react-router";
-import type { CalendarProposal, Panel } from "./assistant";
+import type { CalendarProposal, Panel, Target, WorkPlan } from "./assistant";
+import { AssistantReply } from "./AssistantReply";
 import type { View } from "./Navigation";
 import { Icon } from "./Icon";
 import "./assistant.css";
@@ -89,6 +90,10 @@ export function AssistantView({ settings, active, minimize, view }: {
   const [chat, setChat] = useState("");
   const [prompt, setPrompt] = useState("");
   const [schedule, setSchedule] = useState<CalendarProposal[] | null>(null);
+  const [plan, setPlan] = useState<WorkPlan>();
+  const [deletion, setDeletion] = useState<Target[]>();
+  const preview = !!(plan || deletion || schedule);
+  const [fallback, setFallback] = useState<string[]>([]);
   const drafts = useRef(new Map<string, string>());
   const retries = useRef(new Map<string, { payload: string; requestId: string }>());
   const [sending, setSending] = useState<AbortController | null>(null);
@@ -111,6 +116,9 @@ export function AssistantView({ settings, active, minimize, view }: {
   const panel = loaded?.key === key ? loaded.data : undefined;
   function switchChat(next: string) {
     setSchedule(null);
+    setPlan(undefined);
+    setDeletion(undefined);
+    setFallback([]);
     followLog.current = true;
     if (prompt) drafts.current.set(chat, prompt);
     else drafts.current.delete(chat);
@@ -123,7 +131,7 @@ export function AssistantView({ settings, active, minimize, view }: {
     const current = ++sequence.current;
     try {
       const data = await (
-        await post({ op: "state", chat, section, includeMemory: false, latestTurn: panel?.latestTurn })
+        await post({ op: "state", chat, section, includeMemory: settings, latestTurn: panel?.latestTurn })
       ).json<Panel>();
       if (sequence.current === current) {
         if (data.reuseChat && panel) {
@@ -157,8 +165,8 @@ export function AssistantView({ settings, active, minimize, view }: {
     if (error && active) alert.current?.focus();
   }, [active, error]);
   useEffect(() => {
-    if (schedule && active) document.querySelector<HTMLElement>("#pip .ai-schedule")?.focus();
-  }, [active, schedule]);
+    if (preview && active) document.querySelector<HTMLElement>("#pip .ai-schedule")?.focus();
+  }, [active, preview]);
   useEffect(() => {
     if (active && log.current && followLog.current) log.current.scrollTop = log.current.scrollHeight;
   }, [active, panel?.turns.at(-1)?.seq, stream]);
@@ -176,6 +184,7 @@ export function AssistantView({ settings, active, minimize, view }: {
   async function act(op: string, data: object = {}) {
     if (busy) return;
     setBusy(true);
+    setFallback([]);
     setError("");
     sequence.current++;
     try {
@@ -194,6 +203,9 @@ export function AssistantView({ settings, active, minimize, view }: {
           pending = lines.pop()!;
           for (const line of lines) {
             const event = JSON.parse(line);
+            if (event.fallback) setFallback(event.fallback);
+            if (event.plan) { setPlan(event.plan); return; }
+            if (event.confirmDelete) { setDeletion(event.confirmDelete); return; }
             if (event.error) throw new Error(event.error);
             if (event.schedule) {
               setSchedule(event.schedule);
@@ -215,6 +227,8 @@ export function AssistantView({ settings, active, minimize, view }: {
               drafts.current.delete(chat);
               setChat(event.chat);
               setSchedule(null);
+              setPlan(undefined);
+              setDeletion(undefined);
               setPrompt("");
               break;
             }
@@ -222,7 +236,10 @@ export function AssistantView({ settings, active, minimize, view }: {
         }
         if (!finished) throw new Error("Stream interrupted. Check your chat and workspace before retrying.");
       }
-      if (op === "send") void revalidator.revalidate();
+      if (op !== "send") {
+        setLoaded(previous => previous && ({ ...previous, data: { ...previous.data, latestTurn: undefined } }));
+      }
+      if (op === "send" || op === "undo") void revalidator.revalidate();
     } catch (e) {
       setError(e instanceof Error && e.name === "AbortError"
         ? "Stopped waiting. Changes may already be saved. Check your chat and workspace before retrying."
@@ -256,6 +273,9 @@ export function AssistantView({ settings, active, minimize, view }: {
         {error && (
           <div role="alert" tabIndex={-1} ref={alert}>
             {error}{" "}
+            {fallback.length > 0 && <details open><summary>Matches in Kabinet</summary>
+              <ul>{fallback.map((label,i) => <li key={i}>{label}</li>)}</ul>
+            </details>}
             <button
               className="text-button"
               onClick={() => {
@@ -278,8 +298,8 @@ export function AssistantView({ settings, active, minimize, view }: {
             <h2>Assistant provider</h2>
             <p>
               Pip can use and update workspace records when you ask. This provider may receive relevant data,
-              including journal and finance records, and up to six earlier turns
-              when you continue a chat. Start a new chat to leave them out. Kabinet saves your conversations.
+              saved decisions and relevant excerpts from other chats. Ask explicitly to include journal or finance
+              records. Kabinet saves conversations. Cloudflare indexes eligible workspace content for search.
             </p>
             {panel.providers.length ? (
               <label>
@@ -295,19 +315,67 @@ export function AssistantView({ settings, active, minimize, view }: {
                     </option>
                   )}
                   {panel.providers.map((name) => (
-                    <option key={name}>{name}</option>
+                    <option key={name} value={name}>{name === "Groq" ? "Groq 20B" : name}</option>
                   ))}
                 </select>
               </label>
             ) : (
               <p>No provider configured on the Worker.</p>
             )}
+            <section className="ai-memories">
+              <h2>Saved decisions</h2>
+              <p>Tell Pip “I prefer mornings for thesis work” or add a preference here. Forgetting a decision leaves the original message in chat history.</p>
+              <form key={panel.memories.length} onSubmit={e => {
+                e.preventDefault();
+                const form = e.currentTarget;
+                void act("remember",{text:new FormData(form).get("text")});
+              }}>
+                <textarea name="text" aria-label="New preference" rows={2} maxLength={2000} required placeholder="What should Pip remember?" />
+                <button disabled={busy} className="ai-primary">Remember</button>
+              </form>
+              {panel.memories.map(m => <form key={m.id + m.body} onSubmit={e => {
+                e.preventDefault();
+                void act("revise",{id:m.id,text:new FormData(e.currentTarget).get("text")});
+              }}>
+                <textarea name="text" aria-label="Saved preference" defaultValue={m.body} rows={2} maxLength={2000} required />
+                {m.expires && <small>Through {m.expires} · Manila</small>}
+                <div className="ai-line">
+                  <button className="text-button" disabled={busy}>Save changes</button>
+                  <button className="text-button" disabled={busy} type="button" onClick={()=>void act("forget",{id:m.id})}>Forget</button>
+                </div>
+              </form>)}
+            </section>
           </div>
         ) : (
           <fieldset disabled={busy}>
               <div className="ai-panel ai-chat">
                 {schedule && <SchedulePreview events={schedule} />}
-                <div className="ai-log" hidden={!!schedule} ref={log} role="log" aria-label="Conversation"
+                {deletion && <section className="ai-schedule" tabIndex={-1}>
+                  <h2>Delete {deletion.length === 1 ? "this record" : "these records"}?</h2>
+                  <ul>{deletion.map(t => <li key={t.id}>{t.label}</li>)}</ul>
+                </section>}
+                {plan && <section className="ai-schedule" tabIndex={-1}>
+                  <h2>Review your plan</h2>
+                  {plan.notes.length > 0 && <p>From {plan.notes.map(n=>n.label).join(", ")}</p>}
+                  <p>Each new title creates a task. Add a Manila time to reserve a work session.</p>
+                  <ul>{plan.items.map((item,i) => {
+                    const update = (patch: Partial<typeof item>) => setPlan({...plan,
+                      items:plan.items.map((row,j)=>i===j ? {...row,...patch} : row)});
+                    return <li key={i}>
+                      <label>{i+1}. {item.task ? "Existing task" : "New task"}
+                        <input form="pip-send" required maxLength={160} value={item.title} readOnly={!!item.task}
+                          onChange={e=>update({title:e.target.value})} />
+                      </label>
+                      <label>Start · Manila<input form="pip-send" type="datetime-local" required={!!item.task}
+                        value={item.starts_at} onChange={e=>update({starts_at:e.target.value})} /></label>
+                      {item.starts_at && <label>Minutes<input form="pip-send" type="number" required min={1} max={1440}
+                        value={item.duration || ""} onChange={e=>update({duration:Number(e.target.value)})} /></label>}
+                      {plan.items.length>1 && <button type="button" className="text-button"
+                        onClick={()=>setPlan({...plan,items:plan.items.filter((_,j)=>i!==j)})}>Remove from plan</button>}
+                    </li>;
+                  })}</ul>
+                </section>}
+                <div className="ai-log" hidden={preview} ref={log} role="log" aria-label="Conversation"
                   tabIndex={chat || stream ? 0 : undefined} aria-busy={busy}
                   onScroll={(e) => {
                     const { scrollHeight, scrollTop, clientHeight } = e.currentTarget;
@@ -317,7 +385,10 @@ export function AssistantView({ settings, active, minimize, view }: {
                     <div className="ai-start">
                       <img src="/pip.png" width="68" height="68" alt="" />
                       <h2>Hi, I’m Pip!</h2>
-                      {panel.selected ? <p>How can I help today?</p> : <>
+                      {panel.selected ? <><p>How can I help today?</p>
+                        <button type="button" className="text-button" onClick={()=>setPrompt("What’s my schedule this week?")}>Check my week</button>
+                        <button type="button" className="text-button" onClick={()=>setPrompt("Turn my notes into tasks and schedule them next week")}>Plan from notes</button>
+                      </> : <>
                         <p>{panel.providers.length ? "Choose a provider to start chatting." : "Chat needs a provider to get started."}</p>
                         <Link className="quiet-button" to={providerSettings} onClick={minimize}>
                           Assistant settings <Icon name="open" size={16} />
@@ -333,12 +404,28 @@ export function AssistantView({ settings, active, minimize, view }: {
                         <small>
                           {t.provider} · {timestamp.format(t.created_at)}
                         </small>
-                        <div className="ai-reply">{t.reply}</div>
+                        <AssistantReply text={t.reply} />
+                        {t.refs && t.refs.length>0 && <details className="ai-sources">
+                          <summary>{t.refs.length} linked {t.refs.length===1 ? "item" : "items"}</summary>
+                          <ol>{t.refs.map((r,i)=><li key={i}>{r.label}</li>)}</ol>
+                        </details>}
+                        {!!t.sources?.length && <details className="ai-sources">
+                          <summary>Related chats</summary>
+                          {t.sources.map(s=><button key={s.seq} type="button" className="text-button"
+                            onClick={()=>switchChat(s.chat)}>{s.title}</button>)}
+                        </details>}
+                        {t.decision && <button className="text-button" type="button"
+                          onClick={()=>void act("forget",{id:t.decision})}>Forget this decision</button>}
+                        {t.command && !!t.changes?.length && <button className="text-button" type="button"
+                          onClick={()=>void act("undo",{command:t.command,ids:t.changes})}>
+                          {t.changes.length===1 ? "Undo change" : "Undo all changes"}
+                        </button>}
+                        {t.command && !t.changes?.length && <small>Undone</small>}
                       </article>
                     ))}
-                  {stream && <div className="ai-reply" aria-hidden="true">{stream}</div>}
+                  {stream && <AssistantReply text={stream} streaming />}
                 </div>
-                <form
+                <form id="pip-send"
                   onSubmit={(e) => {
                     e.preventDefault();
                     followLog.current = true;
@@ -349,6 +436,7 @@ export function AssistantView({ settings, active, minimize, view }: {
                       area: schedule ? "calendar_entries" : undefined,
                       view,
                       scheduleStart: schedule?.[0].starts_at,
+                      plan, confirmDelete:deletion,
                       prompt,
                     };
                     const serialized = JSON.stringify(payload);
@@ -368,7 +456,14 @@ export function AssistantView({ settings, active, minimize, view }: {
                       <Icon name="calendar" size={17} />Add {schedule.length} event{schedule.length === 1 ? "" : "s"}
                     </button>
                   </div>}
-                  <div hidden={!!schedule}>
+                  {(deletion || plan) && <div className="ai-line">
+                    <button type="button" className="text-button" onClick={()=>{
+                      setPlan(undefined); setDeletion(undefined); setError("");
+                      requestAnimationFrame(()=>composer.current?.focus());
+                    }}>Cancel</button>
+                    <button className="ai-primary" type="submit">{plan ? "Save plan" : "Confirm deletion"}</button>
+                  </div>}
+                  <div hidden={preview}>
                   <div className="ai-composer">
                     <textarea
                       ref={composer}
@@ -397,7 +492,7 @@ export function AssistantView({ settings, active, minimize, view }: {
                     </button>
                   </div>
                   {panel.selected && <small className="ai-disclosure">
-                    {panel.selected} may receive relevant workspace records{chat && " and up to six prior turns"}.
+                    {panel.selected === "Groq" ? "Groq 20B" : panel.selected} may use relevant records, saved decisions and past chats.
                   </small>}
                   </div>
                 </form>

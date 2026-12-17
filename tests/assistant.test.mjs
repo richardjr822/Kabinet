@@ -12,6 +12,8 @@ const {
   stdin: {
     contents: `
     export * from './workers/assistant.ts';
+    export { compareModels } from './workers/assistant-evaluation.ts';
+    export { recall } from './workers/assistant-knowledge.ts';
     export { weeklySchedule } from './workers/assistant-schedule.ts';
     export { loadCalendar } from './app/calendar.server.ts';
     export { findReminderOccurrences } from './app/reminders.server.ts';
@@ -701,4 +703,160 @@ test("reusing a deleted journal date cannot let an old edit or undo overwrite th
   assert.ok((await send("undo", { command: current.id, ids: [current.changes[0].id] })).saved);
   assert.ok((await send("state")).history[1].changes[0].later);
   assert.ok((await send("undo", { command: old.id, ids: [old.changes[0].id] })).error);
+});
+
+test("Pip rechecks the second displayed task, preserves time and refuses stale or ambiguous references", async t => {
+  const {db,task}=await fixture(t);
+  const other = randomUUID();
+  await db.prepare("INSERT INTO tasks(id,title,deadline) VALUES (?,'Review',?)").bind(other,deadline).run();
+  const send=client(db,async (input,delta)=>{
+    if(input.tool?.name==="prepare_workspace")return {name:"prepare_workspace",arguments:{mode:"ask",lookups:[{area:"tasks",query:""}]}};
+    delta("1. Review\n2. Draft");
+    return null;
+  });
+  const ask=(prompt,chat)=>send("send",{mode:"auto",prompt,chat});
+  const first=await ask("Show my tasks");
+  assert.ok(first.done,first.error);
+  await db.prepare("INSERT INTO tasks(id,title) VALUES (?,'Latest')").bind(randomUUID()).run();
+  assert.match((await ask("Move that one to Friday",first.chat)).error,/Which item/);
+  const changed=await ask("Move the second one to 2030-05-10",first.chat);
+  assert.ok(changed.done,changed.error);
+  assert.equal(await db.prepare("SELECT deadline FROM tasks WHERE id=?").bind(task).first("deadline"),"2030-05-10T11:00");
+  assert.equal(await db.prepare("SELECT deadline FROM tasks WHERE id=?").bind(other).first("deadline"),deadline);
+  const next=await ask("Show my tasks");
+  await db.prepare("UPDATE tasks SET revision=revision+1 WHERE id=?").bind(task).run();
+  assert.match((await ask("Move the second one to Friday",next.chat)).error,/changed/);
+});
+
+test("Pip saves scoped decisions, expires exceptions, and forgets the original source", async t=>{
+  const {db}=await fixture(t);
+  t.mock.timers.enable({apis:["Date"],now:Date.parse("2026-12-17T09:00:00+08:00")});
+  const calls=[];
+  const send=client(db,async(input,delta)=>{
+    if(input.tool)return null;
+    calls.push(JSON.stringify(input.messages));
+    delta("Here is your plan.");
+    return null;
+  });
+  const ask=prompt=>send("send",{mode:"auto",prompt});
+  assert.match((await ask("I prefer mornings for thesis work")).done,/Remembered/);
+  assert.match((await ask("Use afternoons this week")).done,/2026-12-20/);
+  await ask("Plan my thesis work");
+  assert.match(calls.at(-1),/mornings/);
+  assert.match(calls.at(-1),/afternoons/);
+  const saved=(await send("state",{section:"settings",includeMemory:true})).memories;
+  assert.equal(saved.length,2);
+  t.mock.timers.tick(7*86400000);
+  await ask("Plan my thesis work");
+  assert.doesNotMatch(calls.at(-1),/afternoons/);
+  await send("forget",{id:saved.find(m=>!m.expires).id});
+  await ask("Plan my thesis work");
+  assert.doesNotMatch(calls.at(-1),/mornings/);
+});
+
+test("Pip previews linked tasks and sessions, refuses conflicts, and undoes the whole plan",async t=>{
+  const {db}=await fixture(t);
+  const note=randomUUID();
+  await db.prepare("INSERT INTO library_notes VALUES (?,NULL,'Proposal','Research and edit',1,0)").bind(note).run();
+  const send=client(db,async input=>{
+    assert.equal(input.tool.name,"draft_tasks");
+    assert.match(JSON.stringify(input.messages),/Research and edit/);
+    return {name:"draft_tasks",arguments:{titles:["Research","Edit proposal"]}};
+  });
+  const prompt="Turn my proposal notes into tasks and schedule them next week";
+  const preview=await send("send",{mode:"auto",prompt});
+  assert.ok(preview.plan,preview.error);
+  const plan=preview.plan;
+  const count=()=>db.prepare("SELECT count(*) n FROM tasks").first("n");
+  assert.equal(await count(),1);
+  plan.items[0].starts_at=original;
+  const submit=()=>send("send",{mode:"auto",prompt,plan});
+  assert.match((await submit()).error,/overlap/);
+  assert.equal(await count(),1);
+  plan.items[0].starts_at="2030-06-05T10:00";
+  plan.items[1].starts_at="2030-06-05T10:30";
+  assert.match((await submit()).error,/overlap/);
+  plan.items[1].starts_at="2030-06-05T11:00";
+  plan.items[1].title="Final edit";
+  const saved=await submit();
+  assert.ok(saved.done,saved.error);
+  assert.equal(await count(),3);
+  const turn=(await send("state",{chat:saved.chat})).turns[0];
+  assert.equal(turn.refs[1].label,"Final edit");
+  assert.equal(turn.changes.length,4);
+  assert.ok((await send("undo",{command:turn.command,ids:turn.changes})).saved);
+  assert.equal(await count(),1);
+  assert.equal(await db.prepare("SELECT count(*) n FROM calendar_entries").first("n"),1);
+  await db.prepare("UPDATE library_notes SET revision=1 WHERE id=?").bind(note).run();
+  assert.match((await submit()).error,/changed/);
+});
+
+test("automatic recall links old chats and excludes sensitive turns from unrelated requests",async t=>{
+  const {db}=await fixture(t);
+  const chat=randomUUID();
+  const add=db.prepare("INSERT INTO assistant_turns(chat,provider,prompt,reply,created_at) VALUES (?,'Pip',?,?,1)");
+  await db.batch([add.bind(chat,"Discuss proposal","The blue outline"),add.bind(chat,"My journal about proposal","Secret reflection"),
+    add.bind(chat,"My proposal budget","Private salary")]);
+  let seen="";
+  const send=client(db,async(input,delta)=>{
+    seen=JSON.stringify(input.messages);
+    delta("Found.");
+    return null;
+  });
+  const result=await send("send",{mode:"auto",prompt:"Find our proposal discussion"});
+  assert.ok(result.done,result.error);
+  assert.match(seen,/blue outline/);
+  assert.doesNotMatch(seen,/Secret reflection|Private salary/);
+  const [turn]=(await send("state",{chat:result.chat})).turns;
+  assert.equal(turn.sources.length,1);
+  assert.equal(turn.sources[0].chat,chat);
+});
+
+test("vector search ranks new note content, ignores deleted IDs and falls back to literal search", async t=>{
+  const {db}=await fixture(t);
+  const id=randomUUID();
+  await db.prepare("INSERT INTO library_notes VALUES (?,NULL,'Orchard','Apple trees',1,0)").bind(id).run();
+  const indexed=[];
+  const env={
+    PIP_AI:{run:async(_,input)=>({data:input.text.map((s,i)=>!i || s.includes("Apple") ? [1,0] : [0,1])})},
+    PIP_INDEX:{query:async()=>({matches:[{id:"library_notes:deleted",score:1}]}),upsert:async rows=>indexed.push(...rows)}
+  };
+  const find=prompt=>api.recall(db,env,prompt,randomUUID(),"2030-05-01T08:00");
+  assert.deepEqual((await find("Find fruit farming")).targets.map(t=>t.id),[id]);
+  assert.ok(indexed.some(v=>v.id==="library_notes:"+id));
+  assert.doesNotMatch(JSON.stringify(indexed),/Orchard|Apple/);
+  env.PIP_AI.run=async()=>{throw new Error("quota");};
+  assert.equal((await find("Find orchard")).targets[0].id,id);
+  await db.prepare("DELETE FROM library_notes WHERE id=?").bind(id).run();
+  assert.deepEqual((await find("Find orchard")).targets,[]);
+});
+
+test("a queued model comparison uses synthetic data only, reports wrong targets and runs once",async t=>{
+  const {db}=await fixture(t);
+  let calls=0;
+  const fn=async input=>{
+    calls++;
+    assert.doesNotMatch(JSON.stringify(input),/Writing|Draft/);
+    const {records,prompt}=JSON.parse(input.messages.at(-1).content);
+    return {name:"change_records",arguments:{changes:[change(records[0],prompt.includes("done")?{status:"done"}:{priority:"high"})]}};
+  };
+  const models=new Map([["Groq",fn],["Groq 120B",fn]]);
+  await api.compareModels(db,models);
+  assert.equal(calls,0);
+  await db.prepare("INSERT INTO pip_evaluation VALUES (1,'queued',NULL)").run();
+  await Promise.all([api.compareModels(db,models),api.compareModels(db,models)]);
+  assert.equal(calls,4);
+  const results=JSON.parse(await db.prepare("SELECT results FROM pip_evaluation").first("results"));
+  assert.deepEqual(results.map(r=>r.scores),[["wrong target","pass"],["wrong target","pass"]]);
+});
+
+test("Pip can search and move a work session from the agenda without a model call",async t=>{
+  const {db}=await fixture(t);
+  const send=client(db,()=>{throw new Error("No model should be needed");});
+  const ask=(prompt,chat)=>send("send",{mode:"auto",prompt,chat});
+  assert.match((await ask("Search tasks for Draft")).done,/Draft/);
+  const agenda=await ask("Show my schedule for 2030-05-01");
+  const result=await ask("Move it to 2030-05-02",agenda.chat);
+  assert.match(result.done,/2030-05-02 10:00/);
+  assert.equal(await db.prepare("SELECT deadline FROM tasks").first("deadline"),deadline);
 });

@@ -1,4 +1,4 @@
-import type { CalendarProposal, Turn } from "../app/assistant";
+import type { CalendarProposal, Target, Turn } from "../app/assistant";
 import { isCalendarDate } from "../app/calendar";
 import { calendarAgenda } from "../app/calendar.server";
 import { RequestError } from "./assistant-error";
@@ -85,9 +85,9 @@ function agendaRange(period: string, now: string) {
   return isCalendarDate(start) && isCalendarDate(end) ? { start, end } : null;
 }
 
-export async function directAgendaReply(db: D1Database, prompt: string, now: string, turns: Turn[]) {
+export async function directAgendaReply(db: D1Database, prompt: string, now: string, turns: Turn[], refs?: Target[]) {
   const period = directAgendaPeriod(prompt, now, turns);
-  return period ? agendaReply(db, period, now) : null;
+  return period ? agendaReply(db, period, now, refs) : null;
 }
 
 // A routed lookup can ask about multiple periods. Resolve them once from the
@@ -111,7 +111,7 @@ export async function calendarLookup(db: D1Database, prompt: string, now: string
   return { agenda: replies.join("\n\n") };
 }
 
-async function agendaReply(db: D1Database, period: string, now: string) {
+async function agendaReply(db: D1Database, period: string, now: string, refs?: Target[]) {
   const range = agendaRange(period, now);
   if (!range) return "Please use a valid calendar date in YYYY-MM-DD format.";
   const { start, end } = range;
@@ -121,6 +121,7 @@ async function agendaReply(db: D1Database, period: string, now: string) {
   if (!items.length) lines.push("Nothing scheduled on your calendar.");
   let lastDay = "";
   for (const item of items.slice(0, limit)) {
+    refs?.push({ area:item.kind === "deadline" ? "tasks" : "calendar_entries", id:item.id, revision:item.revision, label:item.title });
     const date = item.start.slice(0, 10);
     const at = Date.parse(item.start + "Z");
     if (date !== lastDay) lines.push("", dayLabel.format(at));

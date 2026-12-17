@@ -41,7 +41,15 @@ export function allowed(area: Area, mode: Mode) {
     ].includes(area);
   return true;
 }
+export type WorkItem = { title: string; starts_at: string; duration: number; task?: Target };
+export type WorkPlan = { items: WorkItem[]; notes: Target[] };
+export type ChatSource = { chat: string; seq: number; title: string };
 export type Turn = {
+  refs?: Target[];
+  sources?: ChatSource[];
+  command?: string;
+  decision?: string;
+  changes?: string[];
   seq: number;
   chat: string;
   provider: string;
@@ -63,7 +71,7 @@ export type Panel = {
   revision: number;
   chats: { chat: string; title: string }[];
   turns: Turn[];
-  memories: { id: string; body: string }[];
+  memories: { id: string; body: string; expires?: string; chat?: string }[];
   history: Preview[];
   more: boolean;
 };

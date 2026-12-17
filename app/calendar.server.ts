@@ -26,9 +26,9 @@ export async function calendarAgenda(db: D1Database, clock: string, end: string,
   // Include entries already in progress, even when they started before yesterday.
   const now = Date.parse(clock + "Z");
   const firstSupportedDay = Date.parse("0001-01-01T00:00Z");
-  const columns = "kind, title, starts_at, duration, recurrence, until_date";
+  const columns = "kind, title, starts_at, duration, recurrence, until_date, id, revision";
   type AgendaSource = Pick<CalendarEntry, "title" | "starts_at" | "duration" | "recurrence" | "until_date">
-    & { kind: CalendarEntry["kind"] | "deadline" };
+    & { kind: CalendarEntry["kind"] | "deadline"; id: string; revision: number };
   const rows = await db.prepare(`
     WITH upcoming AS (
     SELECT ${columns} FROM calendar_entries AS entry WHERE ${visibleEntry}
@@ -36,7 +36,7 @@ export async function calendarAgenda(db: D1Database, clock: string, end: string,
       AND unixepoch(starts_at) + duration * 60 > unixepoch(?)
     ORDER BY starts_at, id LIMIT ?),
     deadlines AS (
-      SELECT 'deadline', title, deadline, 1, 'none', NULL FROM tasks
+      SELECT 'deadline', title, deadline, 1, 'none', NULL, id, revision FROM tasks
       WHERE completed_at IS NULL AND deadline BETWEEN ? AND ?
       ORDER BY deadline, id LIMIT ?)
     SELECT * FROM upcoming
@@ -53,7 +53,7 @@ export async function calendarAgenda(db: D1Database, clock: string, end: string,
     const from = new Date(earliest).toISOString().slice(0, 10);
     // Only the first day can contain a start before the cutoff.
     return occurrences(entry, from, end, limit + 1).filter((start) => Date.parse(start + "Z") >= earliest)
-      .map((start) => ({ start, kind: entry.kind, title: entry.title, duration: entry.duration }));
+      .map((start) => ({ start, kind: entry.kind, title: entry.title, duration: entry.duration, id: entry.id, revision: entry.revision }));
   })
     .sort((a, b) => a.start.localeCompare(b.start)).slice(0, limit);
 }

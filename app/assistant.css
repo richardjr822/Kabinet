@@ -73,12 +73,34 @@
 .ai-schedule ul { list-style: none; padding: 0; margin: 1rem 0; }
 .ai-schedule li { display: grid; gap: .15rem; border-top: 1px solid var(--line); padding: .6rem 0; }
 .ai-schedule time { font-size: .82rem; color: var(--red); }
-.ai-log article, .ai-reply { white-space: pre-wrap; }
-.ai-log article p, .ai-reply {
+.ai-log article > p, .ai-reply {
   width: fit-content; max-width: 91%; background: var(--soft); margin: .4rem 0 0;
   padding: .65rem .9rem; border-radius: 1rem 1rem 1rem .25rem;
 }
-.ai-log article p { margin: .7rem 0 1rem auto; border-radius: 1rem 1rem .25rem 1rem; color: var(--on-accent); background: var(--accent); }
+.ai-log article > p {
+  margin: .7rem 0 1rem auto; border-radius: 1rem 1rem .25rem 1rem;
+  color: var(--on-accent); background: var(--accent); white-space: pre-wrap;
+}
+.ai-reply:has(.markdown-table, pre) { max-width: 100%; }
+.ai-reply > * { margin: 0; }
+.ai-reply > * + * { margin-top: .65em; }
+.ai-reply :is(p, blockquote) { white-space: pre-wrap; }
+.ai-reply :is(h3, h4, h5, h6) { font-size: 1.04em; line-height: 1.35; letter-spacing: -.02em; }
+.ai-reply :is(ul, ol) { padding-inline-start: 1.35em; }
+.ai-reply li + li { margin-top: .3em; }
+.ai-reply blockquote { padding-inline-start: .75em; border-inline-start: .18em solid var(--control-line); }
+.ai-reply hr { border: 0; border-top: 1px solid var(--control-line); }
+.ai-reply a { text-underline-offset: .16em; }
+.ai-reply code { font: .9em/1.5 "Geist Mono Variable", ui-monospace, monospace; letter-spacing: normal; }
+.ai-reply :not(pre) > code { background: var(--field); padding: .08em .24em; border-radius: .25em; }
+.ai-reply :is(pre, .markdown-table) {
+  overflow: auto; scrollbar-width: thin; background: var(--field); border-radius: .6rem;
+}
+.ai-reply pre { padding: .65em .75em; }
+.ai-reply table { width: 100%; border-collapse: collapse; font-size: .93em; line-height: 1.45; }
+.ai-reply :is(th, td) { min-width: 6em; text-align: start; vertical-align: top; padding: .5em .65em; }
+.ai-reply th { font-weight: 600; background: var(--soft); }
+.ai-reply td { border-top: 1px solid var(--line); }
 .ai-start { min-height: 100%; display: grid; justify-items: center; align-content: center; text-align: center; padding: .6rem 0; }
 .ai-start h2 { font-size: 1.5rem; letter-spacing: -.045em; margin: .5rem 0 .25rem; }
 .ai-start p { max-width: 33ch; font-size: .9rem; margin: 0 auto .85rem; color: var(--muted); }
@@ -125,3 +147,13 @@
   .pip-launcher { transition: transform var(--feedback) var(--ease-out); }
   .pip-launcher:active { transform: scale(.97); }
 }
+
+.ai-memories { margin-top: 1.5rem; }
+.ai-memories form { padding-block: .7rem; border-top: 1px solid var(--line); }
+.ai-sources { color: var(--muted); font-size: .84rem; margin-block: .5rem; }
+.ai-sources summary { cursor: pointer; }
+.ai-sources ol { padding-left: 1.4rem; }
+.ai-sources button { display: block; text-align: left; white-space: normal; }
+.ai-schedule label { min-width: 0; color: var(--muted); font-size: .86rem; }
+.ai-schedule label input { display: block; margin: .25rem 0 .4rem; color: var(--text); max-width: 100%; }
+.ai-schedule li { grid-template-columns: minmax(0,1fr); }

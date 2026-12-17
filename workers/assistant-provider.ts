@@ -53,7 +53,10 @@ export function configuredProviders(env: AssistantEnv, local: boolean) {
   if (env.OPENAI_SECONDARY_API_KEY && env.OPENAI_SECONDARY_MODEL) {
     providers.set("OpenAI 2", openAI(env.OPENAI_SECONDARY_API_KEY, env.OPENAI_SECONDARY_MODEL));
   }
-  if (env.GROQ_API_KEY) providers.set("Groq", groq(env.GROQ_API_KEY));
+  if (env.GROQ_API_KEY) {
+    providers.set("Groq 120B", groq(env.GROQ_API_KEY, "openai/gpt-oss-120b"));
+    providers.set("Groq", groq(env.GROQ_API_KEY, "openai/gpt-oss-20b"));
+  }
   return providers;
 }
 
@@ -160,7 +163,7 @@ export function openAI(key: string, model: string): Adapter {
 // Only these fixed, user-facing errors may cross the provider boundary.
 export class ProviderError extends Error {}
 
-function groq(key: string): Adapter {
+function groq(key: string, model: string): Adapter {
   return async ({ instructions, messages, tool }, delta, signal) => {
     const timeout = AbortSignal.timeout(60000);
     const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -169,7 +172,7 @@ function groq(key: string): Adapter {
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: "openai/gpt-oss-20b",
+        model,
         messages: [{ role: "system", content: instructions }, ...messages],
         stream: true,
         include_reasoning: false,

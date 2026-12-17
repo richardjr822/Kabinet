@@ -2,12 +2,14 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 import { createRequestHandler } from "react-router";
 import { reminderProviders, type ReminderProviderEnv } from "./providers";
 import { deliverReminder, dispatchReminders } from "./reminders";
+import type { KnowledgeEnv } from "./assistant-knowledge";
+import { compareModels } from "./assistant-evaluation";
 import { assistantRequest } from "./assistant";
 import { configuredProviders, type AssistantEnv } from "./assistant-provider";
 
 declare const __WORKSPACE_LOCAL_SERVER__: boolean;
 
-type WorkspaceEnv = Env & ReminderProviderEnv & AssistantEnv & {
+type WorkspaceEnv = Env & ReminderProviderEnv & AssistantEnv & KnowledgeEnv & {
   ACCESS_TEAM_URL?: string;
   ACCESS_AUDIENCE?: string;
   LOCAL_WORKSPACE?: string;
@@ -105,7 +107,7 @@ export default {
         return response;
       }
       const local = __WORKSPACE_LOCAL_SERVER__ || import.meta.env.DEV;
-      return assistantRequest(env.DB, configuredProviders(env, local), request);
+      return assistantRequest(env.DB, configuredProviders(env, local), request, local ? {} : env);
     }
     const { pushPublicKey, emailAvailable } = workspaceReminderProviders(env);
     const response = await handleRequest(request, { db: env.DB, pushPublicKey, emailAvailable });
@@ -116,9 +118,11 @@ export default {
     privatePage.headers.set("Referrer-Policy", "no-referrer");
     return privatePage;
   },
-  async scheduled(_controller, env) {
+  async scheduled(_controller, env, ctx) {
     const { pushPublicKey, emailAvailable } = workspaceReminderProviders(env);
     await dispatchReminders(env.DB, env.REMINDER_QUEUE, new Date(), { push: !!pushPublicKey, email: emailAvailable });
+    if (env.GROQ_API_KEY && !__WORKSPACE_LOCAL_SERVER__ && !import.meta.env.DEV)
+      ctx.waitUntil(compareModels(env.DB,configuredProviders(env,false)).catch(()=>undefined));
   },
   async queue(batch, env) {
     const { send } = workspaceReminderProviders(env);

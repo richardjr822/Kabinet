@@ -39,6 +39,7 @@ export async function planMove(db: D1Database, entry: CalendarEntry, call: Call,
   const move = crypto.randomUUID();
   const after = { ...entry, starts_at: start, revision: entry.revision + 1 };
   return {
+    ids: [entry.id],
     count: 1,
     reply:
       "Moved “" +

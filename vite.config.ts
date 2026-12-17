@@ -26,7 +26,13 @@ export default defineConfig(({ command, isPreview, mode }) => ({
       // Keep browser acceptance fixtures separate from the developer's local D1 records.
       persistState: command === "serve" && process.env.KABINET_LOCAL_FIXTURES === "1"
         ? { path: ".wrangler/fixtures" } : undefined,
-      config: { send_email: command === "build" ? emailBindings() : [] },
+      config: {
+        send_email: command === "build" ? emailBindings() : [],
+        ...(command === "build" && {
+          ai: { binding: "PIP_AI" },
+          vectorize: [{ binding: "PIP_INDEX", index_name: "kabinet-pip" }],
+        }),
+      },
     }),
     reactRouter(),
   ],

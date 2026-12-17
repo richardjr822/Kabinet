@@ -251,7 +251,10 @@ test("automatic deletion requires the full source title, including a middle dot"
   assert.deepEqual((await send("state")).history, []);
   assert.deepEqual(targets, []);
 
-  assert.match((await remove(title)).done, /Deleted/);
+  const preview = await remove(title);
+  assert.deepEqual(preview.confirmDelete, [{ area:"tasks",id,revision:2,label:title }]);
+  assert.equal((await read()).id,id);
+  assert.match((await send("send",{mode:"auto",prompt:"Delete task "+title,confirmDelete:preview.confirmDelete})).done,/Deleted/);
   assert.deepEqual(targets, [{ area: "tasks", id, revision: 2, label: title }]);
   assert.equal(await read(), null);
   assert.equal((await send("state")).history.length, 1);
@@ -287,7 +290,10 @@ test("automatic deletion disambiguates same-name events by their stored start da
   assert.deepEqual((await send("state")).history, []);
   assert.deepEqual(selected, []);
 
-  assert.match((await remove("2030-06-03")).done, /Deleted/);
+  const preview = await remove("2030-06-03");
+  assert.equal(preview.confirmDelete[0].id,second.id);
+  assert.equal((await read()).length,2);
+  assert.match((await send("send",{mode:"auto",prompt:"Delete event "+title+" on 2030-06-03",confirmDelete:preview.confirmDelete})).done,/Deleted/);
   assert.deepEqual(selected, [{ area: "calendar_entries", id: second.id, revision: 4, label: `${title} · 2030-06-03 09:00` }]);
   assert.deepEqual(await read(), [first]);
   assert.equal(await db.prepare("SELECT revision FROM calendar_entries WHERE id=? AND deleted_at IS NOT NULL")

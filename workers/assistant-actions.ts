@@ -72,7 +72,7 @@ export function changeTool(area: Area, mode: Mode): Tool {
       Links must use IDs from selected records of the matching type.
       ${area === "calendar_entries" ? "Use kind event, starts_at YYYY-MM-DDTHH:mm in Manila, duration in minutes. For multiple events use one changes array, one entry per date, recurrence none. Midnight ends the previous evening's event." : ""}
       Values are strings. Empty string clears an optional field. Use PHP decimal amount, comma-separated tags,
-      YYYY-MM-DD dates, HH:mm times, 0/1 flags. Task status todo/doing/done or milestone toggle 1 must stand alone.
+      YYYY-MM-DD dates, HH:mm times, 0/1 flags. Task deadlines use YYYY-MM-DDTHH:mm in Manila. Preserve the clock when moving a deadline to another date. Task status todo/doing/done or milestone toggle 1 must stand alone.
       Focus action pause/resume/end. Dashboard uses monochrome colors. Keep the legacy theme unchanged. Layout is JSON [{id,wide}],
       appearance light/dark, wallpaper hills/tide/plain. Delete requires empty fields. Ask if unclear.`,
     parameters: {
@@ -345,6 +345,7 @@ export async function planChanges(
   }
   return {
     statements,
+    ids: [...used],
     count: list.length,
     reply: `${mode === "create" ? "Created" : mode === "edit" ? "Updated" : "Deleted"} ${list.length} ${areas[area].toLowerCase()} record${list.length === 1 ? "" : "s"}.`,
   };

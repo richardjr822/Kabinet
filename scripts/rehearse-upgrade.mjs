@@ -44,17 +44,18 @@ function fingerprints(db, tables) {
 let stage = "export checksum and approved migration list";
 try {
   const [file, expected, mode] = process.argv.slice(2);
-  verify(!mode || mode === "--phase4");
-  const baseline = mode ? 12 : 6;
-  const dump = readFileSync(file);
+  verify(!mode || mode === "--phase4" || mode === "--pip");
+  const baseline = mode === "--pip" ? 13 : mode ? 12 : 6;
+  const dump = readFileSync(file === "-" ? 0 : file);
   verify(dump.length > 0 && createHash("sha256").update(dump).digest("hex") === expected.toLowerCase());
-  const files = [...approved,"0013_assistant.sql"];
+  const files = [...approved,"0013_assistant.sql","0014_pip_context.sql"];
   verify(JSON.stringify(readdirSync(migrations).filter(n => n.endsWith(".sql")).sort()) === JSON.stringify(files));
   if (mode) {
     const assistant = "0013_assistant.sql";
     verify(createHash("sha256").update(readFileSync(new URL(assistant, migrations))).digest("hex") ===
       "c33b6d1e3f0ca7225d152ca8ad39df9b4740a6d90ff7f29cabebd931cdce0000");
     approved.push(assistant);
+    if (mode === "--pip") approved.push(files[13]);
   }
   stage = "isolated restore";
   const db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
